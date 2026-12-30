@@ -101,6 +101,7 @@ internal sealed class SignInForm : Form
 {
     private readonly WebView2 _web = new() { Dock = DockStyle.Fill };
     private readonly string _profileDir = Path.Combine(Path.GetTempPath(), $"bloodym-signin-{Guid.NewGuid():N}");
+    private uint _browserPid;
     public bool SignedIn { get; private set; }
 
     public SignInForm()
@@ -109,7 +110,6 @@ internal sealed class SignInForm : Form
         Width = 520;
         Height = 720;
         StartPosition = FormStartPosition.CenterScreen;
-        TopMost = true;
         Controls.Add(_web);
         Load += OnLoadAsync;
         FormClosed += (_, _) => CleanupProfile();
@@ -123,6 +123,7 @@ internal sealed class SignInForm : Form
             var env = await CoreWebView2Environment.CreateAsync(null, _profileDir);
             await _web.EnsureCoreWebView2Async(env);
             var core = _web.CoreWebView2;
+            _browserPid = core.BrowserProcessId;
             core.Settings.AreHostObjectsAllowed = false;
             core.Settings.IsWebMessageEnabled = false;
             core.Settings.AreDevToolsEnabled = false;
@@ -164,12 +165,13 @@ internal sealed class SignInForm : Form
             if (c.Expires != DateTime.MinValue && c.Expires < now.UtcDateTime) continue;
             if (c.Name.IndexOfAny(['\r', '\n', ';', '=']) >= 0 || c.Value.IndexOfAny(['\r', '\n', ';']) >= 0) continue;
             pairs.Add($"{c.Name}={c.Value}");
-            if (c.Name == "SAPISID") hasSapisid = true;
+            if (c.Name == "SAPISID" || c.Name == "__Secure-3PAPISID") hasSapisid = true;
         }
         if (!hasSapisid) return;
         if (Program.SaveSessionDpapi(string.Join("; ", pairs)))
         {
             SignedIn = true;
+            try { await _web.CoreWebView2.Profile.ClearBrowsingDataAsync(); } catch { }
             Close();
         }
     }
@@ -177,6 +179,26 @@ internal sealed class SignInForm : Form
     private void CleanupProfile()
     {
         try { _web.Dispose(); } catch { }
-        try { if (Directory.Exists(_profileDir)) Directory.Delete(_profileDir, recursive: true); } catch { }
+        if (_browserPid != 0)
+        {
+            try
+            {
+                using var proc = Process.GetProcessById((int)_browserPid);
+                proc.WaitForExit(3000);
+            }
+            catch { }
+        }
+        for (int attempt = 0; attempt < 15 && Directory.Exists(_profileDir); attempt++)
+        {
+            try
+            {
+                Directory.Delete(_profileDir, recursive: true);
+                break;
+            }
+            catch
+            {
+                Thread.Sleep(150);
+            }
+        }
     }
 }
