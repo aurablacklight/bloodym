@@ -44,6 +44,7 @@ pub enum Msg {
     Update,
     UpdateKept,
     Reload,
+    CycleHeading,
     Turn { key: str, to: f32 },
     Slip { key: str, by: f32, most: f32 },
 }
@@ -87,6 +88,7 @@ pub struct State {
     pub stage_list: bool = false
     pub place: u64 = 0
     pub shifts: u64 = 0
+    pub heading: u64 = 0
     pub slid: Map<str, f32> = Map.new()
     pub slips: u64 = 0
     pub deck: Deck = Deck {}

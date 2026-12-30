@@ -343,6 +343,7 @@ priv fn on_rest(mut s: State, move msg: Msg) {
         .Core(told) => tell_core(mut s, move told)
         .ToastGone(rev) => forget_toast(mut s, rev)
         .Reload => reload(mut s)
+        .CycleHeading => s.heading = (s.heading + 1) % HEADINGS.len()
         .Sing(i) => s.sing_from(i)
         other => on_stage(mut s, move other)
     }

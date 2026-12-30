@@ -48,6 +48,7 @@ priv const MAX_DECOMPRESS_BYTES: u64 = 8 * 1024 * 1024
 priv fn run_live() -> u8 needs { ui.WindowHost, std.sys.Host, std.sys.ProcSys, std.os.Libc, http.Client, audio.Native, innertube.JscUnlock, innertube.SixLine, Glass, NowCenter, Cred, std.tasks.Tasks } {
     let dir = config_dir()
     let s = State { core: core.State.load_dir(dir) }
+    s.heading = ((std.time.wall_ns().to_u64() / 1_000_000) ^ (std.sys.Clock.now() / 1_000)) % HEADINGS.len()
     s.core.drawer = .Hidden
     let helper = helper_path("bloodym-signin")
     let updater = helper_path("bloodym-update")

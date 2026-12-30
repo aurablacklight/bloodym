@@ -1,9 +1,50 @@
 namespace gui
 
+pub const HEADINGS: [str; 24] = [
+    "Fresh blood",
+    "Blood on vinyl",
+    "After hours",
+    "Crimson wave",
+    "Midnight spin",
+    "Velvet noise",
+    "Night pulse",
+    "Deep cut",
+    "Shibuya static",
+    "Akiba nights",
+    "Isekai FM",
+    "Midnight OVA",
+    "OP on repeat",
+    "Final boss OST",
+    "Sakura static",
+    "Kitsune radio",
+    "Crimson arc",
+    "Mecha pulse",
+    "Tokyo drift",
+    "Senpai noticed",
+    "Baka beats",
+    "Filler arc",
+    "Main character",
+    "Omae wa mou",
+]
+
+priv fn fit_heading(mut v: ui.View<Msg>, text: str, w: f32) -> f32 {
+    for size in [60.0f32, 54.0, 48.0, 42.0, 36.0] {
+        if v.measure_text(text, ui.Font.sized(size, TITLES)) <= w { return size }
+    }
+    30.0
+}
+
 fn draw_home_head(mut v: ui.View<Msg>, look: Covers, s: State) {
+    let text = HEADINGS[s.heading % HEADINGS.len()]
+    let size = fit_heading(mut v, text, s.inner_w())
     v.col("h", ui.Box { h: .Fill, pad: pad(MARGIN, PAGE_TOP, MARGIN, 0.0) }) { v =>
-        v.text_box("hello", "Fresh blood", .Fill, px(64.0), v.style(type_of(60.0, TITLES, 0xffffff)))
-        v.describe_heading()
+        let over = hot(mut v, "hello")
+        let st = type_of(size, TITLES, if over { 0xffd6dc } else { 0xffffff })
+        v.row("hello", ui.Box { w: px(std.f32.min(wide(mut v, text, st), s.inner_w())), h: px(64.0), align: .Center }) { v =>
+            v.on_click(.CycleHeading)
+            v.text_box("t", text, .Fill, px(64.0), v.style(st))
+            v.describe_heading()
+        }
         v.spacer("s", .Fill, px(16.0))
         if !s.core.lib.moods.is_empty() { draw_moods(mut v, look, s) }
         if s.core.lib.shelves.is_empty() { draw_home_wait(mut v, look, s) }
