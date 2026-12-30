@@ -405,15 +405,75 @@ test "a refused song, a refused account, a slow answer and no connection are tol
 
 test "a helper that hangs is ended at its limit" {
     provide { std.sys.Host } {
-        let quick = std.sys.command("echo")
-        quick.args = ["hi"]
+        let quick = if std.os.target() == .Windows {
+            let c = std.sys.command("cmd.exe")
+            c.args = ["/c", "echo", "hi"]
+            c
+        } else {
+            let c = std.sys.command("echo")
+            c.args = ["hi"]
+            c
+        }
         assert run_within(quick, 5_000_000_000) == .Some("hi")
-        let stuck = std.sys.command("sleep")
-        stuck.args = ["30"]
+        let stuck = if std.os.target() == .Windows {
+            let c = std.sys.command("ping.exe")
+            c.args = ["-n", "30", "127.0.0.1"]
+            c
+        } else {
+            let c = std.sys.command("sleep")
+            c.args = ["30"]
+            c
+        }
         let start = std.sys.Clock.now()
         assert run_within(stuck, 50_000_000) is .None
         assert std.sys.Clock.now() - start < 10_000_000_000
     }
+}
+
+test "format scoring prefers original audio and lets high bitrate aac beat low bitrate opus" {
+    let aac_hi = "{\"url\":\"https://r1.googlevideo.com/a\",\"mimeType\":\"audio/mp4; codecs=\\\"mp4a.40.2\\\"\",\"bitrate\":256000,\"loudnessDb\":3.26}"
+    let opus_lo = "{\"url\":\"https://r1.googlevideo.com/b\",\"mimeType\":\"audio/webm; codecs=\\\"opus\\\"\",\"bitrate\":134000,\"loudnessDb\":3.26}"
+    let raw = "{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{\"adaptiveFormats\":[$opus_lo,$aac_hi]}}"
+    let .Some(info) = parse_player(std.bytes.of_str(raw).view_of(), PLAYER_UA) else { assert false; return }
+    assert info.url == "https://r1.googlevideo.com/a"
+    assert info.has_loudness && info.loudness_db_x100 == 326
+    assert info.quality_label() == "AAC 256k"
+
+    let dubbed = "{\"url\":\"https://r1.googlevideo.com/dub\",\"mimeType\":\"audio/webm; codecs=\\\"opus\\\"\",\"bitrate\":268000,\"audioTrack\":{\"displayName\":\"Spanish\",\"id\":\"es.3\",\"audioIsDefault\":false}}"
+    let orig = "{\"url\":\"https://r1.googlevideo.com/orig\",\"mimeType\":\"audio/mp4; codecs=\\\"mp4a.40.2\\\"\",\"bitrate\":128000,\"audioTrack\":{\"displayName\":\"English original\",\"id\":\"en.4\",\"audioIsDefault\":true}}"
+    let multi = "{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{\"adaptiveFormats\":[$dubbed,$orig]}}"
+    let .Some(picked) = parse_player(std.bytes.of_str(multi).view_of(), PLAYER_UA) else { assert false; return }
+    assert picked.url == "https://r1.googlevideo.com/orig"
+}
+
+test "rate limits and sabr-only streams are classified distinctly" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.set_default_reply(.Some(.Ok { status: 429 }))
+        assert fault() is .RateLimited { retry_after_s: 30 }
+        let sabr = "{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{\"serverAbrStreamingUrl\":\"https://rr1.googlevideo.com/sabr\",\"adaptiveFormats\":[]}}"
+        http.ClientStubCtrl.set_default_reply(.Some(.Ok { status: 200, body: std.bytes.of_str(sabr) }))
+        assert fault() is .Unsupported { .. }
+    }
+}
+
+test "account supports secure 3papisid fallback and custom auth user" {
+    let acc = Account.from_cookie("SID=a; __Secure-3PAPISID=xyz/123")
+    assert acc.signed_in() && acc.key == "xyz/123" && acc.auth_user == "0"
+    assert parse_profile_plan(std.bytes.of_str("{\"x\":\"Get Music Premium\"}").view_of()) == .Free
+    assert parse_profile_plan(std.bytes.of_str("{\"x\":\"Manage membership\"}").view_of()) == .Premium
+    assert parse_profile_plan(std.bytes.of_str("{}").view_of()) == .Unknown
+}
+
+test "lrclib parser decodes synced lrc timestamps and plain fallback" {
+    let lrc = "[ar:Artist]\n[00:08.50]First line\n[01:02.125]Second line\n[00:02.0]Early line"
+    let lines = parse_lrc(lrc)
+    assert lines.len() == 3
+    assert lines[0] == core.LyricLine { at_ms: 2000, text: "Early line" }
+    assert lines[1] == core.LyricLine { at_ms: 8500, text: "First line" }
+    assert lines[2] == core.LyricLine { at_ms: 62125, text: "Second line" }
+    let body = "{\"syncedLyrics\":\"[00:05.00]Hello world\",\"plainLyrics\":\"Hello world\"}"
+    let .Some(res) = parse_lrclib(std.bytes.of_str(body).view_of(), "v1") else { assert false; return }
+    assert res.lines.len() == 1 && res.source == "Source: LRCLIB"
 }
 
 test "fetching lyrics with a cached browse id skips the extra next request" {

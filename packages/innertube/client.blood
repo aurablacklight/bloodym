@@ -135,6 +135,7 @@ priv struct PostSpec {
     cookie: str = ""
     proof: str = ""
     page_id: str = ""
+    auth_user: str = "0"
 }
 
 priv fn build_post(spec: PostSpec) -> http.ClientRequest fails { http.InvalidHeader } {
@@ -146,22 +147,34 @@ priv fn build_post(spec: PostSpec) -> http.ClientRequest fails { http.InvalidHea
     if spec.origin.is_empty() { return move req }
     let web = req.with_header("Origin", spec.origin)?
     if spec.cookie.is_empty() { return move web }
-    let own = web.with_header("Cookie", spec.cookie)?.with_header("Authorization", spec.proof)?.with_header("X-Goog-AuthUser", "0")?
+    let user = if spec.auth_user.is_empty() { "0" } else { spec.auth_user }
+    let own = web.with_header("Cookie", spec.cookie)?.with_header("Authorization", spec.proof)?.with_header("X-Goog-AuthUser", user)?
     if spec.page_id.is_empty() { return move own }
     own.with_header("X-Goog-PageId", spec.page_id)?
 }
 
+priv fn retry_after_s(resp: http.ClientResponse) -> u64 {
+    let raw = (resp.header("Retry-After") ?? "").trim()
+    let parsed = (try std.num.parse_u64(raw)).ok() ?? 30
+    std.num.clamp(parsed, 5u64, 300u64)
+}
+
 priv fn post_json(spec: PostSpec) -> Vec<u8> needs { http.Client } fails { Error } {
     let req = try { build_post(spec)? } catch { _ => fail Error.Http { detail: "invalid header" } }
-    match try { http.Client.execute(req)?.filter_status_ok()? } {
-        .Ok(resp) => resp.body
+    let resp = match try http.Client.execute(req) {
+        .Ok(r) => move r
+        .Err(e) => fail fault_of(e)
+    }
+    if resp.status == 429 { fail Error.RateLimited { retry_after_s: retry_after_s(resp) } }
+    match try resp.filter_status_ok() {
+        .Ok(ok) => ok.body
         .Err(e) => fail fault_of(e)
     }
 }
 
 fn post_as(account: Account, url: str, body: str) -> Vec<u8> needs { http.Client, std.sys.Clock } fails { Error } {
     let proof = if account.signed_in() { account.proof(std.time.wall_ns() / 1_000_000_000) } else { "" }
-    post_json(PostSpec { url: url.clone(), body: body.clone(), ua: WEB_UA, origin: ORIGIN, cookie: account.cookie.clone(), proof, page_id: account.page_id.clone() })?
+    post_json(PostSpec { url: url.clone(), body: body.clone(), ua: WEB_UA, origin: ORIGIN, cookie: account.cookie.clone(), proof, page_id: account.page_id.clone(), auth_user: account.auth_user.clone() })?
 }
 
 pub const NEXT_PART: str = "up next"
@@ -208,9 +221,14 @@ pub fn fetch_library(account: Account) -> Vec<core.Card> needs { http.Client, st
 }
 
 pub fn fetch_profile(account: Account) -> core.Profile needs { http.Client, std.sys.Clock } fails { Error } {
+    let (profile, _) = fetch_profile_with_plan(account)?
+    profile
+}
+
+pub fn fetch_profile_with_plan(account: Account) -> (core.Profile, core.Plan) needs { http.Client, std.sys.Clock } fails { Error } {
     let raw = post_as(account, "$ORIGIN/youtubei/v1/account/account_menu?prettyPrint=false", std.json.encode(GuestBody {}))?
     let .Some(profile) = parse_profile(raw.view_of()) else { fail unreadable(raw.view_of(), "your account") }
-    profile
+    (profile, parse_profile_plan(raw.view_of()))
 }
 
 pub fn fetch_channels(account: Account) -> Vec<core.Channel> needs { http.Client, std.sys.Clock } fails { Error } {
@@ -352,6 +370,7 @@ priv fn read_player(raw: [u8]) -> core.StreamInfo fails { Error } {
     if asks_for_human(raw) { fail Error.Refused }
     let status = parse_playability(raw)
     if status == "LOGIN_REQUIRED" { fail Error.Account { detail: status } }
+    if status == "OK" && has_sabr_url(raw) { fail Error.Unsupported { detail: "SABR-only stream" } }
     if !is_player_readable(raw) { fail change_in("the player") }
     fail Error.Unplayable { detail: "no direct audio format, status $status" }
 }
@@ -418,13 +437,37 @@ fn run_within(cmd: std.sys.Command, budget_ns: u64) -> Option<str> needs { std.s
     .Some(out.stdout.trim())
 }
 
+priv fn is_ascii_alpha(b: u8) -> bool {
+    (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
+priv fn is_video_id_char(b: u8) -> bool {
+    is_ascii_alpha(b) || (b >= '0' && b <= '9') || b == '-' || b == '_'
+}
+
+pub fn is_valid_video_id(video_id: str) -> bool {
+    if video_id.is_empty() || video_id.len() > 64 { return false }
+    for i in 0..video_id.len() { if !is_video_id_char(video_id.byte(i)) { return false } }
+    true
+}
+
+pub fn is_allowed_media_url(url: str) -> bool {
+    if !url.starts_with("https://") { return false }
+    let rest = url[8..url.len()].clone()
+    let host = rest.split("/")[0].split("?")[0].split(":")[0].clone()
+    host == "googlevideo.com" || host.ends_with(".googlevideo.com")
+        || host == "youtube.com" || host.ends_with(".youtube.com")
+}
+
 pub fn resolve_ytdlp(video_id: str) -> Option<core.StreamInfo> needs { std.sys.Process } {
+    if !is_valid_video_id(video_id) { return .None }
     let url = "https://music.youtube.com/watch?v=$video_id"
     let cmd = std.sys.command("yt-dlp")
-    cmd.args = ["-f", "bestaudio", "-g", "--no-playlist", url]
+    cmd.args = ["--ignore-config", "--no-exec", "--no-plugins", "--no-remote-components", "-f", "bestaudio", "-g", "--no-playlist", "--", url]
     let .Some(found) = run_within(cmd, FALLBACK_BUDGET_NS) else { return .None }
-    if !found.starts_with("http") { return .None }
-    .Some(core.StreamInfo { url: found.lines()[0].trim(), user_agent: WEB_UA, mime: "audio/yt-dlp", bitrate: 0, duration_ms: 0, expires_at_s: 21540, from_fallback: true })
+    let line = found.lines()[0].trim()
+    if !is_allowed_media_url(line) { return .None }
+    .Some(core.StreamInfo { url: line, user_agent: WEB_UA, mime: "audio/yt-dlp", bitrate: 0, duration_ms: 0, expires_at_s: 21540, from_fallback: true })
 }
 
 priv fn resolve_as_guest(mut guest: str, video_id: str) -> core.StreamInfo needs { http.Client, SixLine } fails { Error } {
@@ -442,7 +485,7 @@ fn resolve_native(mut guest: str, video_id: str) -> core.StreamInfo needs { http
             .Ok(info) => return info
             .Err(e) => last = e
         }
-        if last is .TimedOut | .Cancelled { break }
+        if last is .TimedOut | .Cancelled | .RateLimited { .. } | .Unsupported { .. } { break }
         if !(last is .Offline { .. }) { guest = "" }
         if last == .Refused { break }
     }
@@ -453,6 +496,8 @@ pub fn resolve_stream(mut guest: str, video_id: str) -> core.StreamInfo needs { 
     match try resolve_native(mut guest, video_id) {
         .Ok(info) => info.clone()
         .Err(.Cancelled) => fail Error.Cancelled
+        .Err(.Refused) => fail Error.Refused
+        .Err(.RateLimited { retry_after_s }) => fail Error.RateLimited { retry_after_s }
         .Err(e) => {
             let .Some(info) = resolve_ytdlp(video_id) else { fail e.clone() }
             info

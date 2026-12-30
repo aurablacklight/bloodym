@@ -43,5 +43,5 @@ start=$SECONDS
 [ -z "$(PATH="$dir/bin:$PATH" "$dir/bin/bloodym-update" page)" ]
 [ $((SECONDS - start)) -lt 5 ] || { echo "page: waited for the browser"; exit 1; }
 for _ in $(seq 50); do [ -s "$dir/opened" ] && break; sleep 0.1; done
-[ "$(cat "$dir/opened")" = https://github.com/gusquadri/bloodym/releases/latest ]
+[ "$(cat "$dir/opened")" = https://github.com/aurablacklight/bloodym/releases/latest ]
 echo "checked linux update notice: versions, missing packages, broken feeds and the release page"

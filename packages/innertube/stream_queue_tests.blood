@@ -185,3 +185,27 @@ test "stream lanes share one visitor id across now and ahead" {
         assert visitor_reqs.len() == 1 && ahead_desk.guest == "g1"
     }
 }
+
+test "a 429 rate limit suspends prefetch during cooldown and session change drops stale turns" {
+    provide { std.sys.Host, std.tasks.PoolTasks, JscUnlock, SixLine.Canned(""), http.Client.Stub(.empty()) } {
+        provide { NoPrograms } {
+            http.ClientStubCtrl.on_post("/youtubei/v1/visitor_id", 200, "{\"responseContext\":{\"visitorData\":\"g1\"}}")
+            http.ClientStubCtrl.on_post("/youtubei/v1/player", 429, "{}")
+            let lanes = StreamLanes.new()
+            defer StreamLanes.release(move lanes)
+            let now_desk = Desk {}
+            let ahead_desk = Desk {}
+            let _ = lanes.takes(play(1))
+            let res = told(lanes.now.next(mut now_desk))
+            assert res == ["failed YouTube Music is rate limiting requests. Try again shortly"]
+            let before = http.ClientStubCtrl.requests().len()
+            let _ = lanes.takes(.Prefetch { video_id: "v2" })
+            assert told(lanes.ahead.next(mut ahead_desk)) == ["ahead failed v2"]
+            assert http.ClientStubCtrl.requests().len() == before
+
+            let _ = lanes.takes(play(3))
+            lanes.session(Account {})
+            assert told(lanes.now.next(mut now_desk)).is_empty()
+        }
+    }
+}

@@ -156,8 +156,18 @@ priv fn draw_more(mut v: ui.View<Msg>, look: Covers, s: State, side: f32) {
     }
 }
 
+priv fn draw_quality(mut v: ui.View<Msg>, s: State) {
+    if s.core.play.quality.is_empty() || s.w < 1080.0 { return }
+    let st = ui.Style { radius: 4.0, bg: .Some(white(0.08)) }
+    v.row("qual", ui.Box { w: .Hug, h: px(20.0), align: .Center, pad: pad(6.0, 0.0, 6.0, 0.0), style: v.style(st) }) { v =>
+        v.text("q", s.core.play.quality, v.style(type_of(11.0, MEDIUM, DIM)))
+    }
+    v.spacer("qsp", px(8.0), px(1.0))
+}
+
 priv fn draw_time(mut v: ui.View<Msg>, s: State) {
     if s.core.play.track is .None || s.w < 940.0 { return }
+    draw_quality(mut v, s)
     v.text_box("time", s.clock(), px(if s.w < 1200.0 { 92.0 } else { 116.0 }), px(21.0), v.style(digits(14.0, FAINT, .Right)))
     v.spacer("sp", px(8.0), px(1.0))
 }

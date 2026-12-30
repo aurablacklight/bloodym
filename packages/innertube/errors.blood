@@ -4,9 +4,11 @@ namespace innertube
 pub enum Error {
     Http { detail: str },
     Unplayable { detail: str },
+    Unsupported { detail: str },
     Offline { detail: str },
     Account { detail: str },
     Changed { part: str },
+    RateLimited { retry_after_s: u64 },
     Refused,
     TimedOut,
     Cancelled,
@@ -15,15 +17,20 @@ pub enum Error {
 pub fn Error.message(e: Error) -> str {
     match e {
         .Unplayable { .. } => "This song is not available"
+        .Unsupported { .. } => "This song uses an unsupported stream format"
         .Account { .. } => "YouTube wants a sign in for this song"
-        .Refused => "YouTube is checking this network for bots. Try again later"
         .Changed { part } => "Bloodym could not read $part. YouTube Music may have changed"
         _ => e.advice()
     }
 }
 
 priv fn Error.advice(e: Error) -> str {
-    if e == .Cancelled { "" } else { "${e.trouble()}. Press play to retry" }
+    match e {
+        .RateLimited { .. } => "YouTube Music is rate limiting requests. Try again shortly"
+        .Refused => "YouTube is checking this network for bots. Try again later"
+        .Cancelled => ""
+        _ => "${e.trouble()}. Press play to retry"
+    }
 }
 
 pub fn Error.explain(e: Error, otherwise: str) -> str {

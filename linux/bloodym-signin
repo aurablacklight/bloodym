@@ -44,9 +44,11 @@ def vault_clear():
 
 
 def session_from(pairs):
-    if not any(name == "SAPISID" for name, _ in pairs):
+    clean = [(n, v) for n, v in pairs
+             if not any(ch in n for ch in "\r\n;=") and not any(ch in v for ch in "\r\n;")]
+    if not any(name == "SAPISID" for name, _ in clean):
         return None
-    return "; ".join(f"{name}={value}" for name, value in pairs)
+    return "; ".join(f"{name}={value}" for name, value in clean)
 
 
 def hand_over(cookie):
@@ -94,13 +96,16 @@ def ask_google():
             Gtk.main_quit()
 
     def load_changed(view, event):
-        host = urlsplit(view.get_uri() or "").hostname or ""
+        parsed = urlsplit(view.get_uri() or "")
+        host = parsed.hostname or ""
         bar.set_subtitle(host)
-        if event == WebKit2.LoadEvent.FINISHED and host == "music.youtube.com":
+        if event == WebKit2.LoadEvent.FINISHED and parsed.scheme == "https" and host == "music.youtube.com":
             context.get_cookie_manager().get_cookies("https://music.youtube.com/", None, got_cookies)
 
     def new_window(view, action):
-        view.load_request(action.get_request())
+        req = action.get_request()
+        if urlsplit(req.get_uri() or "").scheme == "https":
+            view.load_request(req)
         return None
 
     web.connect("load-changed", load_changed)

@@ -58,71 +58,112 @@ test "the player version and its stamp are read from the pages" {
     assert player_stamp(SCRIPT) == 20802 && player_stamp("none") == 0
 }
 
+priv layer MockUnlock: std.sys.Process needs { std.sys.Fs } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        if cmd.args.len() >= 3 && cmd.args[0] == "prepare" {
+            let bytes = std.sys.Fs.read(cmd.args[1])?
+            std.sys.Fs.write(cmd.args[2], bytes)?
+            return std.sys.Output { status: .Code { code: 0 }, stdout: "", stderr: "" }
+        }
+        if cmd.args.len() >= 4 && cmd.args[0] == "unlock" {
+            if cmd.args[2] == "locked" {
+                return std.sys.Output { status: .Code { code: 0 }, stdout: "open/${cmd.args[2]}\nquick-${cmd.args[3]}\n", stderr: "" }
+            }
+            return std.sys.Output { status: .Code { code: 1 }, stdout: "", stderr: "" }
+        }
+        std.sys.Output { status: .Code { code: 2 }, stdout: "", stderr: "" }
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "" }
+    fn pid() -> u32 { 0 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } {}
+    fn ignore_sigpipe() {}
+    fn exit(_code: u8) {}
+}
+
 test "a premium desk opens the best stream and keeps one player script" {
     provide { std.sys.Host, JscUnlock, SixLine.Canned("") } {
-        let dir = fresh_dir("premium")
-        std.sys.Fs.make_dir_all(dir)?
-        std.sys.Fs.write("$dir/0ld0ld00.1.js", std.bytes.of_str("old"))?
-        provide { http.Client.Stub(.empty()) } {
-            answer_player_pages()
-            http.ClientStubCtrl.on_post("/youtubei/v1/player", 200, full_answer("locked"))
-            http.ClientStubCtrl.on_get("/play", 206, "ab")
-            let desk = Desk { lock: Lock { helper: "fixtures/unlock.sh", dir: dir.clone(), patient: true } }
-            desk.seat(Account.from_cookie("SAPISID=k"))
-            assert desk.plan == .Premium
-            let info = desk.resolve("v1")?
-            assert info.bitrate == 268_000 && !info.from_fallback
-            assert info.url == "https://media.example.invalid/play?clen=5000&n=quick-slow&dur=9&sig=open%2Flocked"
-            let left = std.sys.Fs.list(dir)?
-            assert left.len() == 1 && left[0].name == "e03ac44d.20802.js"
-            for sent in http.ClientStubCtrl.requests() {
-                if sent.url.contains("media.example") { assert sent.headers.get("Cookie") is .None }
+        provide { MockUnlock } {
+            let dir = fresh_dir("premium")
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.Fs.write("$dir/0ld0ld00.1.ejs-v1.js", std.bytes.of_str("old"))?
+            provide { http.Client.Stub(.empty()) } {
+                answer_player_pages()
+                http.ClientStubCtrl.on_post("/youtubei/v1/player", 200, full_answer("locked"))
+                http.ClientStubCtrl.on_get("/play", 206, "ab")
+                let desk = Desk { lock: Lock { helper: "mock-unlock", dir: dir.clone(), patient: true } }
+                desk.seat(Account.from_cookie("SAPISID=k"))
+                assert desk.plan == .Premium
+                let info = desk.resolve("v1")?
+                assert info.bitrate == 268_000 && !info.from_fallback
+                assert info.url == "https://media.example.invalid/play?clen=5000&n=quick-slow&dur=9&sig=open%2Flocked"
+                let left = std.sys.Fs.list(dir)?
+                assert left.len() == 1 && left[0].name == "e03ac44d.20802.ejs-v1.js"
+                for sent in http.ClientStubCtrl.requests() {
+                    if sent.url.contains("media.example") { assert sent.headers.get("Cookie") is .None }
+                }
             }
+            std.sys.Fs.remove_tree(dir)?
         }
-        std.sys.Fs.remove_tree(dir)?
     }
 }
 
 test "a desk in a hurry plays as a guest until the player script is there" {
     provide { std.sys.Host, JscUnlock, SixLine.Canned("") } {
-        let dir = fresh_dir("hurry")
-        let plain = "{\"url\":\"https://media.example.invalid/play?clen=5000\",\"mimeType\":\"audio/webm; codecs=opus\",\"bitrate\":134000}"
-        provide { http.Client.Stub(.empty()) } {
-            answer_player_pages()
-            http.ClientStubCtrl.on_post("/youtubei/v1/visitor_id", 200, "{\"responseContext\":{\"visitorData\":\"g1\"}}")
-            http.ClientStubCtrl.on_post("/youtubei/v1/player", 200, answer_of(1, "$plain,${format_of(774, "webm; codecs=opus", 268_000, "locked")}"))
-            http.ClientStubCtrl.on_get("/play", 206, "ab")
-            let quick = Desk { lock: Lock { helper: "fixtures/unlock.sh", dir: dir.clone() } }
-            quick.seat(Account.from_cookie("SAPISID=k"))
-            assert http.ClientStubCtrl.requests().is_empty()
-            assert quick.resolve("v1")?.bitrate == 134_000
-            let patient = Desk { lock: Lock { helper: "fixtures/unlock.sh", dir: dir.clone(), patient: true } }
-            patient.seat(Account.from_cookie("SAPISID=k"))
-            assert patient.plan == .Premium && quick.plan == .Unknown
-            assert quick.resolve("v1")?.bitrate == 268_000
-            assert quick.plan == .Premium
+        provide { MockUnlock } {
+            let dir = fresh_dir("hurry")
+            let plain = "{\"url\":\"https://media.example.invalid/play?clen=5000\",\"mimeType\":\"audio/webm; codecs=opus\",\"bitrate\":134000}"
+            provide { http.Client.Stub(.empty()) } {
+                answer_player_pages()
+                http.ClientStubCtrl.on_post("/youtubei/v1/visitor_id", 200, "{\"responseContext\":{\"visitorData\":\"g1\"}}")
+                http.ClientStubCtrl.on_post("/youtubei/v1/player", 200, answer_of(1, "$plain,${format_of(774, "webm; codecs=opus", 268_000, "locked")}"))
+                http.ClientStubCtrl.on_get("/play", 206, "ab")
+                let quick = Desk { lock: Lock { helper: "mock-unlock", dir: dir.clone() } }
+                quick.seat(Account.from_cookie("SAPISID=k"))
+                assert http.ClientStubCtrl.requests().is_empty()
+                assert quick.resolve("v1")?.bitrate == 134_000
+                let patient = Desk { lock: Lock { helper: "mock-unlock", dir: dir.clone(), patient: true } }
+                patient.seat(Account.from_cookie("SAPISID=k"))
+                assert patient.plan == .Premium && quick.plan == .Unknown
+                assert quick.resolve("v1")?.bitrate == 268_000
+                assert quick.plan == .Premium
+            }
+            std.sys.Fs.remove_tree(dir)?
         }
-        std.sys.Fs.remove_tree(dir)?
     }
 }
 
 test "a stream that will not open falls back to the guest one" {
     provide { std.sys.Host, JscUnlock, SixLine.Canned("") } {
-        let dir = fresh_dir("jammed")
-        let plain = "{\"itag\":251,\"url\":\"https://media.example.invalid/play?clen=5000\",\"mimeType\":\"audio/webm; codecs=opus\",\"bitrate\":134000}"
-        let both = answer_of(1, "$plain,${format_of(774, "webm; codecs=opus", 268_000, "odd")}")
-        provide { http.Client.Stub(.empty()) } {
-            answer_player_pages()
-            http.ClientStubCtrl.on_post("/youtubei/v1/visitor_id", 200, "{\"responseContext\":{\"visitorData\":\"g1\"}}")
-            http.ClientStubCtrl.on_post("/youtubei/v1/player", 200, both)
-            http.ClientStubCtrl.on_get("/play", 206, "ab")
-            let desk = Desk { lock: Lock { helper: "fixtures/unlock.sh", dir: dir.clone(), patient: true } }
-            desk.seat(Account.from_cookie("SAPISID=k"))
-            for _ in 0..4 { assert desk.resolve("v1")?.bitrate == 134_000 }
-            assert !desk.lock.usable()
-            desk.seat(Account {})
-            assert desk.plan == .Unknown && desk.lock.usable()
+        provide { MockUnlock } {
+            let dir = fresh_dir("jammed")
+            let plain = "{\"itag\":251,\"url\":\"https://media.example.invalid/play?clen=5000\",\"mimeType\":\"audio/webm; codecs=opus\",\"bitrate\":134000}"
+            let both = answer_of(1, "$plain,${format_of(774, "webm; codecs=opus", 268_000, "odd")}")
+            provide { http.Client.Stub(.empty()) } {
+                answer_player_pages()
+                http.ClientStubCtrl.on_post("/youtubei/v1/visitor_id", 200, "{\"responseContext\":{\"visitorData\":\"g1\"}}")
+                http.ClientStubCtrl.on_post("/youtubei/v1/player", 200, both)
+                http.ClientStubCtrl.on_get("/play", 206, "ab")
+                let desk = Desk { lock: Lock { helper: "mock-unlock", dir: dir.clone(), patient: true } }
+                desk.seat(Account.from_cookie("SAPISID=k"))
+                for _ in 0..4 { assert desk.resolve("v1")?.bitrate == 134_000 }
+                assert !desk.lock.usable()
+                desk.seat(Account {})
+                assert desk.plan == .Unknown && desk.lock.usable()
+            }
+            std.sys.Fs.remove_tree(dir)?
         }
-        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "a direct unsealed premium format plays without needing the js solver" {
+    provide { std.sys.Host, JscUnlock, SixLine.Canned("") } {
+        let direct = "{\"itag\":141,\"url\":\"https://media.example.invalid/play?clen=5000\",\"mimeType\":\"audio/mp4; codecs=mp4a\",\"bitrate\":256000}"
+        provide { http.Client.Stub(.empty()) } {
+            http.ClientStubCtrl.on_post("/youtubei/v1/player", 200, answer_of(1, direct))
+            http.ClientStubCtrl.on_get("/play", 206, "ab")
+            let desk = Desk { plan: .Premium, account: Account.from_cookie("SAPISID=k") }
+            let info = desk.resolve("v1")?
+            assert info.bitrate == 256_000 && info.url == "https://media.example.invalid/play?clen=5000"
+        }
     }
 }

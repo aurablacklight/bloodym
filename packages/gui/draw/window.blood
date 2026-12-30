@@ -50,10 +50,22 @@ priv fn chords() -> Vec<(ui.KeyIn, Msg)> {
         (ch(']'), .Ahead),
         (ch('1'), .Go(.Home)),
         (ch('2'), .Go(.Liked)),
+        (ch('s'), .Core(.ToggleShuffle)),
+        (ch('r'), .Core(.CycleRepeat)),
+        (ch('m'), .Core(.ToggleMute)),
         (.Left, .Core(.Prev)),
         (.Right, .Core(.Next)),
         (.Up, .Core(.VolumeBy(5))),
         (.Down, .Core(.VolumeBy(-5))),
+    ]
+}
+
+priv fn shift_chords() -> Vec<(ui.KeyIn, Msg)> {
+    [
+        (.Left, .Core(.SeekBy(-5))),
+        (.Right, .Core(.SeekBy(5))),
+        (.Up, .Core(.SetVolume(100))),
+        (.Down, .Core(.ToggleMute)),
     ]
 }
 
@@ -79,10 +91,16 @@ priv fn plain_keys(s: State) -> Vec<(ui.KeyIn, Msg)> {
     ]
 }
 
+priv fn primary_mods() -> ui.Mods {
+    if on_mac() || on_windows() { ui.Mods { cmd: true } } else { ui.Mods { ctrl: true } }
+}
+
 priv fn bind_keys(mut v: ui.View<Msg>, s: State) {
     v.key(.Escape, ui.Mods {}, .Escape)
-    let mods = if on_mac() { ui.Mods { cmd: true } } else { ui.Mods { ctrl: true } }
+    let mods = primary_mods()
+    let smods = ui.Mods { cmd: mods.cmd, ctrl: mods.ctrl, shift: true }
     for (key, msg) in chords() { v.key(key, mods, msg.clone()) }
+    for (key, msg) in shift_chords() { v.key(key, smods, msg.clone()) }
     if s.core.palette is .Some(_) { return }
     for (key, msg) in plain_keys(s) { v.key(key, ui.Mods {}, msg.clone()) }
 }

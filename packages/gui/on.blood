@@ -334,6 +334,7 @@ priv fn on_stage(mut s: State, move msg: Msg) {
         .Stage => set_stage(mut s)
         .StageList(on) => set_stage_list(mut s, on)
         .Turn { key, to } => s.turn(key, to)
+        .CycleHeading => s.heading = (s.heading + 1) % HEADINGS.len()
         _ => {}
     }
 }

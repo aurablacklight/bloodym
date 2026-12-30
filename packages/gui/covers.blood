@@ -188,7 +188,14 @@ pub fn Covers.put(mut c: Covers, move key: Want, image: ui.ImageId, tint: u32) {
 
 pub fn Covers.has(c: Covers, key: Want) -> bool { c.all.contains(key) }
 
-pub fn Covers.missing(mut c: Covers, move key: Want) { c.asked.insert(move key, true) }
+pub fn Covers.failed(c: Covers, url: str, grade: Grade) -> bool {
+    !url.is_empty() && c.asked.lookup(c.want(url, grade)) == .Some(true)
+}
+
+pub fn Covers.missing(mut c: Covers, move key: Want) {
+    c.asked.insert(move key, true)
+    c.rev += 1
+}
 
 pub fn Covers.forget_missing(mut c: Covers) {
     let waiting: Map<Want, bool> = Map.new()

@@ -28,12 +28,21 @@ priv fn State.follower(s: State) -> Option<(u32, StreamInfo)> {
     .Some((idx, info))
 }
 
+priv fn same_ahead(s: State, track: u32, url: str) -> bool {
+    s.ahead is .Some(a) && a.track == track && a.info.url == url
+}
+
+priv fn queue_ahead(mut s: State, track: u32, move info: StreamInfo) {
+    if same_ahead(s, track, info.url) { return }
+    s.takes += 1
+    if info.has_loudness { s.orders.push(.SetLoudness { next: true, db_x100: info.loudness_db_x100 }) }
+    s.orders.push(.Prepare { take: s.takes, url: info.url.clone(), user_agent: info.user_agent.clone() })
+    s.ahead = .Some(Ahead { take: s.takes, track, info })
+}
+
 pub fn prepare_ahead(mut s: State) {
     if s.follower() is .Some((track, info)) {
-        if s.ahead is .Some(a) && a.track == track && a.info.url == info.url { return }
-        s.takes += 1
-        s.orders.push(.Prepare { take: s.takes, url: info.url.clone(), user_agent: info.user_agent.clone() })
-        s.ahead = .Some(Ahead { take: s.takes, track, info })
+        queue_ahead(mut s, track, move info)
     } else if s.ahead is .Some(_) {
         s.ahead = .None
         s.orders.push(.Unprepare)

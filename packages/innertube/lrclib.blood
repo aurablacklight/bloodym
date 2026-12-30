@@ -1,0 +1,91 @@
+namespace innertube
+
+priv const LRCLIB_HOST: str = "https://lrclib.net/api/get"
+priv const LRCLIB_UA: str = "Bloodym/1.0 (https://github.com/aurablacklight/bloodym)"
+
+priv fn parse_lrc_frac(f: str) -> Option<u64> {
+    if f.is_empty() { return .Some(0) }
+    let slice = if f.len() >= 3 { f[0..3] } else { f }
+    let .Some(v) = (try std.num.parse_u64(slice)).ok() else { return .None }
+    if f.len() == 1 { return .Some(v * 100) }
+    if f.len() == 2 { return .Some(v * 10) }
+    .Some(v)
+}
+
+priv fn parse_lrc_secs(raw: str) -> Option<u64> {
+    let parts = raw.split(".")
+    if parts.len() > 2 { return .None }
+    let .Some(secs) = (try std.num.parse_u64(parts[0])).ok() else { return .None }
+    let frac: Option<u64> = if parts.len() == 2 { parse_lrc_frac(parts[1]) } else { .Some(0) }
+    let .Some(ms) = frac else { return .None }
+    .Some(secs * 1000 + ms)
+}
+
+priv fn parse_lrc_stamp(tag: str) -> Option<u64> {
+    let parts = tag.split(":")
+    if parts.len() != 2 { return .None }
+    let .Some(mins) = (try std.num.parse_u64(parts[0])).ok() else { return .None }
+    let .Some(ms) = parse_lrc_secs(parts[1]) else { return .None }
+    .Some(mins * 60_000 + ms)
+}
+
+pub fn parse_lrc(raw: str) -> Vec<core.LyricLine> {
+    let lines: Vec<core.LyricLine> = []
+    for row in raw.lines() {
+        let cur = row.trim()
+        let stamps: Vec<u64> = []
+        while cur.starts_with("[") {
+            let .Some(close) = (try cur.find("]")).ok() else { break }
+            let inner = cur[1..close].clone()
+            let .Some(ms) = parse_lrc_stamp(inner) else { break }
+            stamps.push(ms)
+            cur = cur[close + 1..cur.len()].trim()
+        }
+        for at_ms in stamps {
+            lines.push(core.LyricLine { at_ms, text: cur.clone() })
+        }
+    }
+    lines.sort_by({ a, b => a.at_ms.cmp(b.at_ms) })
+    lines
+}
+
+pub fn parse_lrclib(raw: [u8], video_id: str) -> Option<core.LyricsResult> {
+    let .Some(root) = document(raw) else { return .None }
+    let synced = read_str(root, "syncedLyrics")
+    if !synced.is_empty() {
+        let lines = parse_lrc(synced)
+        if !lines.is_empty() {
+            let text = std.text.join([x.text.clone() for x in lines], "\n")
+            return .Some(core.LyricsResult { video_id: video_id.clone(), lines, text, source: "Source: LRCLIB" })
+        }
+    }
+    let plain = read_str(root, "plainLyrics").trim()
+    if plain.is_empty() { return .None }
+    .Some(core.LyricsResult { video_id: video_id.clone(), text: plain, source: "Source: LRCLIB" })
+}
+
+priv fn push_param(mut url: str, key: str, val: str, first: bool) {
+    url.push(if first { "?" } else { "&" })
+    url.push(key)
+    url.push("=")
+    std.url.encode_component(mut url, val)
+}
+
+pub fn lrclib_url(track: core.Track) -> str {
+    let url = LRCLIB_HOST.clone()
+    push_param(mut url, "track_name", track.title, true)
+    push_param(mut url, "artist_name", track.artist, false)
+    if !track.album.is_empty() { push_param(mut url, "album_name", track.album, false) }
+    if track.duration_ms > 0 { push_param(mut url, "duration", "${(track.duration_ms + 500) / 1000}", false) }
+    url
+}
+
+pub fn fetch_lrclib(track: core.Track) -> Option<core.LyricsResult> needs { http.Client } {
+    if track.title.is_empty() || track.artist.is_empty() { return .None }
+    let url = lrclib_url(track)
+    let .Some(req) = (try http.ClientRequest.get(url).with_header("User-Agent", LRCLIB_UA)).ok() else { return .None }
+    let ask = req.with_timeout(http.ClientTimeout { total_ms: 8_000 }).with_max_response_bytes(512 * 1024)
+    let .Some(resp) = (try http.Client.execute(ask)).ok() else { return .None }
+    if resp.status != 200 { return .None }
+    parse_lrclib(resp.body.view_of(), track.id)
+}

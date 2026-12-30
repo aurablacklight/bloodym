@@ -30,6 +30,15 @@ pub fn parse_profile(raw: [u8]) -> Option<core.Profile> {
     read_profile(header)
 }
 
+pub fn parse_profile_plan(raw: [u8]) -> core.Plan {
+    let text = std.text.from_utf8_lossy(raw)
+    if text.contains("Get Music Premium") || text.contains("Get YouTube Premium") { return .Free }
+    if text.contains("Manage membership") || text.contains("Paid memberships") || text.contains("SPaccount_memberships") {
+        return .Premium
+    }
+    .Unknown
+}
+
 priv fn synced_page(tokens: std.json.Cursor) -> str {
     let .Some(token) = first_in(tokens, "datasyncIdToken") else { return "" }
     let ids = read_str(token, "datasyncIdToken").split("||")

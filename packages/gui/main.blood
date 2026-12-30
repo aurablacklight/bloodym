@@ -1,30 +1,41 @@
 namespace gui
 
 priv fn exe_dir() -> str needs { std.sys.Process } {
-    let exe = (try std.sys.Process.self_path()).ok() ?? "bloodym-gui"
-    std.path.parent(exe) ?? "."
+    let exe = ((try std.sys.Process.self_path()).ok() ?? "bloodym-gui").replace("\\", "/")
+    let dir = std.path.parent(exe) ?? "."
+    if dir.is_empty() { "." } else { dir }
 }
 
 priv fn font_dir() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     if std.sys.Env.var("BLOODYM_FONTS") is .Some(dir) { return dir }
     let home = exe_dir()
-    for dir in ["$home/../Resources/fonts", "assets/fonts"] {
+    for dir in ["$home/../Resources/fonts", "$home/assets/fonts", "assets/fonts"] {
         if std.sys.Fs.exists(dir) ?? false { return dir.clone() }
     }
     "$home/../assets/fonts"
 }
 
 priv fn helper_path(name: str) -> str needs { std.sys.Fs, std.sys.Process } {
-    let path = "${exe_dir()}/$name"
+    let suffix = if on_windows() { ".exe" } else { "" }
+    let path = "${exe_dir()}/$name$suffix"
     if std.sys.Fs.exists(path) ?? false { path } else { "" }
 }
 
 priv fn config_dir() -> str needs { std.sys.Env } {
     if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(xdg) && !xdg.is_empty() { return "$xdg/bloodym" }
-    "${std.sys.Env.var("HOME") ?? "/tmp"}/.config/bloodym"
+    if on_windows() {
+        if std.sys.Env.var("APPDATA") is .Some(app) && !app.is_empty() { return "$app/bloodym" }
+        return ""
+    }
+    if std.sys.Env.var("HOME") is .Some(home) && !home.is_empty() { return "$home/.config/bloodym" }
+    ""
 }
 
 priv fn cache_dir() -> str needs { std.sys.Env } {
+    if on_windows() {
+        if std.sys.Env.var("LOCALAPPDATA") is .Some(local) && !local.is_empty() { return "$local/bloodym/cache" }
+        return ""
+    }
     let home = std.sys.Env.var("HOME") ?? ""
     if home.is_empty() { return "" }
     if on_mac() { return "$home/Library/Caches/bloodym" }
@@ -34,9 +45,10 @@ priv fn cache_dir() -> str needs { std.sys.Env } {
 priv const DNS_TTL_NS: u64 = 300_000_000_000
 priv const MAX_DECOMPRESS_BYTES: u64 = 8 * 1024 * 1024
 
-priv fn run_live() -> u8 needs { ui.WindowHost, std.sys.Host, std.sys.ProcSys, std.os.Libc, http.Client, audio.Native, innertube.JscUnlock, innertube.SixLine, Glass, NowCenter, std.tasks.Tasks } {
+priv fn run_live() -> u8 needs { ui.WindowHost, std.sys.Host, std.sys.ProcSys, std.os.Libc, http.Client, audio.Native, innertube.JscUnlock, innertube.SixLine, Glass, NowCenter, Cred, std.tasks.Tasks } {
     let dir = config_dir()
     let s = State { core: core.State.load_dir(dir) }
+    s.heading = ((std.time.wall_ns().to_u64() / 1_000_000) ^ (std.sys.Clock.now() / 1_000)) % HEADINGS.len()
     s.core.drawer = .Hidden
     let helper = helper_path("bloodym-signin")
     let updater = helper_path("bloodym-update")
@@ -56,7 +68,7 @@ priv fn run_live() -> u8 needs { ui.WindowHost, std.sys.Host, std.sys.ProcSys, s
     })
 }
 
-priv fn run_demo(args: Vec<str>) -> u8 needs { ui.WindowHost, std.sys.Host, std.sys.ProcSys, std.os.Libc, http.Client, audio.Native, innertube.JscUnlock, innertube.SixLine, Glass, NowCenter, std.tasks.Tasks } {
+priv fn run_demo(args: Vec<str>) -> u8 needs { ui.WindowHost, std.sys.Host, std.sys.ProcSys, std.os.Libc, http.Client, audio.Native, innertube.JscUnlock, innertube.SixLine, Glass, NowCenter, Cred, std.tasks.Tasks } {
     let dir = if args.len() > 1 { args[1].clone() } else { "fixtures" }
     run_window(demo_state(dir), Launch { fixtures: dir, fonts: font_dir() })
 }
@@ -72,7 +84,7 @@ priv fn usage() -> u8 needs { std.sys.Stdio } {
     1
 }
 
-priv fn dispatch(args: Vec<str>) -> u8 needs { ui.WindowHost, std.sys.Host, std.sys.ProcSys, std.os.Libc, http.Client, audio.Native, innertube.JscUnlock, innertube.SixLine, Glass, NowCenter, std.tasks.Tasks } {
+priv fn dispatch(args: Vec<str>) -> u8 needs { ui.WindowHost, std.sys.Host, std.sys.ProcSys, std.os.Libc, http.Client, audio.Native, innertube.JscUnlock, innertube.SixLine, Glass, NowCenter, Cred, std.tasks.Tasks } {
     if args.is_empty() { return run_live() }
     match args[0] {
         "--demo" => run_demo(args)
@@ -83,7 +95,7 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { ui.WindowHost, std.sys.Host, std.
 
 pub fn main() -> u8 {
     let dns_key = std.crypto.SipKey.from_bytes([0x62u8, 0x6c, 0x6f, 0x6f, 0x64, 0x79, 0x6d, 0x31, 0x32, 0x30, 0x32, 0x36, 0x66, 0x61, 0x73, 0x74])
-    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, ui.WindowHost, std.sys.ProcSys, std.os.Libc, std.os.ExitCleanup, audio.Native, innertube.JscUnlock, innertube.SixLine.Live, Glass, NowCenter } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, ui.WindowHost, std.sys.ProcSys, std.os.Libc, std.os.ExitCleanup, audio.Native, innertube.JscUnlock, innertube.SixLine.Live, Glass, NowCenter, Cred } {
         provide { http.HostLookup.CachedWithKey(dns_key, DNS_TTL_NS) } {
             provide { http.Client.Live } {
                 provide { http.Client.Decompress(MAX_DECOMPRESS_BYTES) } {

@@ -23,6 +23,7 @@ pub enum Order {
     Stop,
     SeekMs(u64),
     SetVolume { volume: u8, muted: bool },
+    SetLoudness { next: bool, db_x100: i32 },
 }
 
 @derive(Eq)
@@ -60,6 +61,7 @@ pub struct PlayState {
     pub volume: u8 = 80
     pub muted: bool = false
     pub trouble: str = ""
+    pub quality: str = ""
     pub take: u64 = 0
     pub asked: bool = false
     pub retried: bool = false

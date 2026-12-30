@@ -7,6 +7,7 @@ pub struct Account {
     pub cookie: str = ""
     pub key: str = ""
     pub page_id: str = ""
+    pub auth_user: str = "0"
 }
 
 priv fn cookie_value(cookie: str, name: str) -> str {
@@ -19,7 +20,8 @@ priv fn cookie_value(cookie: str, name: str) -> str {
 
 pub fn Account.from_cookie(cookie: str) -> Account {
     let clean = cookie.trim()
-    let key = cookie_value(clean, "SAPISID")
+    let primary = cookie_value(clean, "SAPISID")
+    let key = if primary.is_empty() { cookie_value(clean, "__Secure-3PAPISID") } else { primary }
     if key.is_empty() { Account {} } else { Account { cookie: clean, key } }
 }
 

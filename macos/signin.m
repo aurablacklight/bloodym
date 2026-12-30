@@ -26,6 +26,7 @@ static BOOL vault_save(NSString *cookie) {
     NSMutableDictionary *item = [vault_key() mutableCopy];
     item[(__bridge id)kSecValueData] = [cookie dataUsingEncoding:NSUTF8StringEncoding];
     item[(__bridge id)kSecAttrLabel] = @"Bloodym YouTube Music session";
+    item[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleWhenUnlockedThisDeviceOnly;
     return SecItemAdd((__bridge CFDictionaryRef)item, NULL) == errSecSuccess;
 }
 
@@ -42,9 +43,36 @@ static NSString *path_of(pid_t pid) {
     return proc_pidpath(pid, path, sizeof(path)) > 0 ? @(path) : @"";
 }
 
+static BOOL parent_matches_signer(pid_t ppid, NSString *app_dir) {
+    SecStaticCodeRef bundle = NULL;
+    NSURL *url = [NSURL fileURLWithPath:app_dir];
+    if (SecStaticCodeCreateWithPath((__bridge CFURLRef)url, kSecCSDefaultFlags, &bundle) != errSecSuccess) return NO;
+    SecRequirementRef rule = NULL;
+    OSStatus rc = SecCodeCopyDesignatedRequirement(bundle, kSecCSDefaultFlags, &rule);
+    CFRelease(bundle);
+    if (rc != errSecSuccess || !rule) return NO;
+    CFStringRef text = NULL;
+    BOOL adhoc = SecRequirementCopyString(rule, kSecCSDefaultFlags, &text) != errSecSuccess
+              || [(__bridge_transfer NSString *)text containsString:@"cdhash"];
+    if (adhoc) {
+        CFRelease(rule);
+        return YES;
+    }
+    SecCodeRef parent = NULL;
+    NSDictionary *attrs = @{(__bridge id)kSecGuestAttributePid: @(ppid)};
+    BOOL valid = SecCodeCopyGuestWithAttributes(NULL, (__bridge CFDictionaryRef)attrs, kSecCSDefaultFlags, &parent) == errSecSuccess
+              && SecCodeCheckValidity(parent, kSecCSStrictValidate, rule) == errSecSuccess;
+    if (parent) CFRelease(parent);
+    CFRelease(rule);
+    return valid;
+}
+
 static BOOL asked_by_bloodym(void) {
+    pid_t ppid = getppid();
     NSString *home = path_of(getpid()).stringByDeletingLastPathComponent;
-    return [path_of(getppid()) isEqualToString:[home stringByAppendingPathComponent:@"bloodym-gui"]];
+    if (![path_of(ppid) isEqualToString:[home stringByAppendingPathComponent:@"bloodym-gui"]]) return NO;
+    NSString *app = home.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent;
+    return parent_matches_signer(ppid, app);
 }
 
 static int hand_over(NSString *cookie) {
@@ -57,11 +85,19 @@ static BOOL is_youtube(NSString *domain) {
     return [domain isEqualToString:@"youtube.com"] || [domain hasSuffix:@".youtube.com"];
 }
 
+static BOOL has_ctl(NSString *s) {
+    return [s rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound
+        || [s containsString:@";"];
+}
+
 static NSString *session_from(NSArray<NSHTTPCookie *> *cookies) {
     NSMutableArray<NSString *> *pairs = [NSMutableArray array];
+    NSDate *now = [NSDate date];
     BOOL signed_in = NO;
     for (NSHTTPCookie *c in cookies) {
         if (!is_youtube(c.domain)) continue;
+        if (c.expiresDate && [c.expiresDate compare:now] == NSOrderedAscending) continue;
+        if (has_ctl(c.name) || has_ctl(c.value) || [c.name containsString:@"="]) continue;
         [pairs addObject:[NSString stringWithFormat:@"%@=%@", c.name, c.value]];
         if ([c.name isEqualToString:@"SAPISID"]) signed_in = YES;
     }
@@ -147,7 +183,7 @@ static NSString *session_from(NSArray<NSHTTPCookie *> *cookies) {
 }
 
 - (void)webView:(WKWebView *)web didFinishNavigation:(WKNavigation *)nav {
-    if (![web.URL.host isEqualToString:@"music.youtube.com"]) return;
+    if (![web.URL.scheme isEqualToString:@"https"] || ![web.URL.host isEqualToString:@"music.youtube.com"]) return;
     [web.configuration.websiteDataStore.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
         NSString *session = session_from(cookies);
         if (!session) return;
@@ -162,7 +198,7 @@ static NSString *session_from(NSArray<NSHTTPCookie *> *cookies) {
 }
 
 - (WKWebView *)webView:(WKWebView *)web createWebViewWithConfiguration:(WKWebViewConfiguration *)config forNavigationAction:(WKNavigationAction *)action windowFeatures:(WKWindowFeatures *)features {
-    [web loadRequest:action.request];
+    if ([action.request.URL.scheme isEqualToString:@"https"]) [web loadRequest:action.request];
     return nil;
 }
 

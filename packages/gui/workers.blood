@@ -22,10 +22,12 @@ pub layer FromWindow(wake: Wake): lanes.Front needs { std.os.Libc, Glass } {
 }
 
 priv fn unblock(fd: i32) needs { std.os.Libc } {
+    if std.os.target() == .Windows { return }
     let _ = std.os.Libc.fcntl(fd, std.os.F_SETFL, std.os.O_NONBLOCK) ?? 0
 }
 
 pub fn Wake.open() -> Wake needs { std.os.Libc, std.sys.ProcSys } {
+    if std.os.target() == .Windows { return Wake {} }
     let pair = std.sys.PipePair { read: -1, write: -1 }
     let _ = std.sys.ProcSys.pipe(mut pair) ?? 0
     unblock(pair.read)
@@ -33,17 +35,19 @@ pub fn Wake.open() -> Wake needs { std.os.Libc, std.sys.ProcSys } {
     Wake { read: pair.read, write: pair.write }
 }
 
-pub fn Wake.ring(w: Wake) needs { std.os.Libc } {
+pub fn Wake.ring(w: Wake) needs { std.os.Libc, Glass } {
+    if std.os.target() == .Windows { return Glass.wake() }
     let one: [u8; 1] = [1]
     let _ = std.os.Libc.write(w.write, one) ?? 0
 }
 
 pub fn Wake.hush(w: Wake) needs { std.os.Libc } {
+    if std.os.target() == .Windows { return }
     let buf: [u8; 64] = [0; 64]
     while (std.os.Libc.read(w.read, mut buf) ?? 0) == 64 {}
 }
 
-fn tell(inbox: std.sync.Channel<core.Msg>, wake: Wake, move msg: core.Msg) needs { std.os.Libc } {
+fn tell(inbox: std.sync.Channel<core.Msg>, wake: Wake, move msg: core.Msg) needs { std.os.Libc, Glass } {
     let _ = inbox.try_send(move msg)
     wake.ring()
 }
@@ -69,9 +73,18 @@ priv fn account_behind(errand: Errand, cookie: str) -> innertube.Account {
     account
 }
 
-pub fn account_worker(helper: str, l: Lines) needs { std.sys.Process, std.os.Libc } {
+priv fn windows_door(helper: str, errand: Errand) -> Option<str> needs { std.sys.Process, Cred } {
+    match errand {
+        .SignOut => if clear_local_session() { .Some("") } else { .None }
+        .SignIn => if ask_helper(helper, "signin") is .Some(_) { load_local_session() } else { .None }
+        _ => load_local_session()
+    }
+}
+
+pub fn account_worker(helper: str, l: Lines) needs { std.sys.Process, std.os.Libc, Glass, Cred } {
     while (try l.doors.recv()).ok() is .Some(errand) {
-        if ask_helper(helper, door_verb(errand)) is .Some(cookie) {
+        let found = if std.os.target() == .Windows { windows_door(helper, errand) } else { ask_helper(helper, door_verb(errand)) }
+        if found is .Some(cookie) {
             l.admit(account_behind(errand, cookie))
         } else {
             if errand is .Restore { .. } { l.admit(innertube.Account {}) } else { tell(l.lanes.inbox, l.wake, .AccountChanged(if errand is .SignOut { .In } else { .Out })) }

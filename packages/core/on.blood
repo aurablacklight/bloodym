@@ -79,6 +79,7 @@ priv fn show_track(mut s: State, idx: u32, at_ms: u64) -> Option<str> {
     s.play.pos_ms = at_ms
     s.play.dur_ms = t.duration_ms
     s.play.trouble = ""
+    s.play.quality = ""
     s.play.retried = false
     .Some(t.id.clone())
 }
@@ -89,11 +90,13 @@ priv fn ask_about(mut s: State, vid: str) {
     request_lyrics(mut s, vid)
 }
 
-priv fn play_url(mut s: State, url: str, user_agent: str) {
+priv fn play_url(mut s: State, info: StreamInfo) {
     begin_take(mut s)
     s.play.status = .Loading
     s.play.asked = false
-    s.orders.push(.PlayUrl { take: s.play.take, url: url.clone(), user_agent: user_agent.clone() })
+    s.play.quality = info.quality_label()
+    if info.has_loudness { s.orders.push(.SetLoudness { next: false, db_x100: info.loudness_db_x100 }) }
+    s.orders.push(.PlayUrl { take: s.play.take, url: info.url.clone(), user_agent: info.user_agent.clone() })
     if s.play.pos_ms > 0 { s.orders.push(.SeekMs(s.play.pos_ms)) }
 }
 
@@ -102,7 +105,7 @@ priv fn find_sound(mut s: State, idx: u32, vid: str) {
         if s.play.asked { drop_stream(mut s) }
         if info.duration_ms > 0 { s.play.dur_ms = info.duration_ms }
         s.play.using_fallback = info.from_fallback
-        play_url(mut s, info.url, info.user_agent)
+        play_url(mut s, info)
     } else {
         ask_for_sound(mut s, idx, vid)
     }
@@ -417,15 +420,12 @@ priv fn on_next_loaded(mut s: State, video_id: str, move tracks: Vec<Track>) {
 priv fn on_stream_resolved(mut s: State, video_id: str, move info: StreamInfo) {
     let ahead = video_id == s.prefetch_id
     if ahead { s.prefetch_id = "" }
-    let url = info.url.clone()
-    let ua = info.user_agent.clone()
-    let fb = info.from_fallback
-    let dur = info.duration_ms
+    let copy = info.clone()
     s.cache_stream(video_id, move info)
     if s.play.asked && video_id == s.now_id() {
-        if dur > 0 { s.play.dur_ms = dur }
-        s.play.using_fallback = fb
-        play_url(mut s, url, ua)
+        if copy.duration_ms > 0 { s.play.dur_ms = copy.duration_ms }
+        s.play.using_fallback = copy.from_fallback
+        play_url(mut s, copy)
     }
     if ahead { prefetch_upcoming(mut s) }
 }
@@ -442,7 +442,11 @@ priv fn follow_ahead(mut s: State, take: u64) {
     let .Some(a) = take_ahead(mut s, take) else { return step_queue(mut s, false, true) }
     s.play.take = take
     s.play.using_fallback = a.info.from_fallback
-    if show_track(mut s, a.track, 0) is .Some(vid) { ask_about(mut s, vid) }
+    let quality = a.info.quality_label()
+    if show_track(mut s, a.track, 0) is .Some(vid) {
+        s.play.quality = quality
+        ask_about(mut s, vid)
+    }
     prefetch_upcoming(mut s)
 }
 

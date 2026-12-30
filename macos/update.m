@@ -7,10 +7,10 @@
 #include <unistd.h>
 
 #ifndef BLOODYM_FEED
-#define BLOODYM_FEED "https://api.github.com/repos/gusquadri/bloodym/releases/latest"
+#define BLOODYM_FEED "https://api.github.com/repos/aurablacklight/bloodym/releases/latest"
 #endif
 
-static NSString *const kPage = @"https://github.com/gusquadri/bloodym/releases/latest";
+static NSString *const kPage = @"https://github.com/aurablacklight/bloodym/releases/latest";
 static NSString *const kImage = @"Bloodym.dmg";
 static NSString *const kApp = @"Bloodym.app";
 static NSString *const kReopen = @"n=0; while /bin/kill -0 \"$0\" 2>/dev/null && [ $n -lt 300 ]; do n=$((n+1)); /bin/sleep 0.1; done; exec /usr/bin/open \"$1\"";
@@ -45,8 +45,12 @@ static NSString *shelf(void) {
 static NSString *staged_app(void) { return [shelf() stringByAppendingPathComponent:kApp]; }
 
 static BOOL make_shelf(void) {
+    NSString *dir = shelf();
     NSDictionary *mine = @{NSFilePosixPermissions: @0700};
-    return [NSFileManager.defaultManager createDirectoryAtPath:shelf() withIntermediateDirectories:YES attributes:mine error:NULL];
+    if (![NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:mine error:NULL]) return NO;
+    struct stat st;
+    if (lstat(dir.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode)) return NO;
+    return chmod(dir.fileSystemRepresentation, 0700) == 0;
 }
 
 static void drop(NSString *path) { [NSFileManager.defaultManager removeItemAtPath:path error:NULL]; }
@@ -154,14 +158,22 @@ static NSString *text_in(NSDictionary *from, NSString *key) {
     return [found isKindOfClass:NSString.class] ? found : @"";
 }
 
+static BOOL allowed_image_url(NSURL *url) {
+    if (!url) return NO;
+    if ([url.scheme isEqualToString:@"https"]) return YES;
+    return [@BLOODYM_FEED hasPrefix:@"file://"] && [url.scheme isEqualToString:@"file"];
+}
+
 static void take_image(Release *release, id assets) {
     if (![assets isKindOfClass:NSArray.class]) return;
     for (NSDictionary *asset in assets) {
         if (![text_in(asset, @"name") isEqualToString:kImage]) continue;
         NSString *digest = text_in(asset, @"digest");
         if (![digest hasPrefix:@"sha256:"]) return;
+        NSURL *url = [NSURL URLWithString:text_in(asset, @"browser_download_url")];
+        if (!allowed_image_url(url)) return;
         release.digest = [digest substringFromIndex:7].lowercaseString;
-        release.image = [NSURL URLWithString:text_in(asset, @"browser_download_url")];
+        release.image = url;
     }
 }
 
@@ -245,10 +257,27 @@ static BOOL carry(NSURL *from, NSString *into) {
 }
 
 static BOOL has_digest(NSString *file, NSString *wanted) {
-    NSData *data = [NSData dataWithContentsOfFile:file options:NSDataReadingMappedIfSafe error:NULL];
-    if (!data) return NO;
+    FILE *fp = fopen(file.fileSystemRepresentation, "rb");
+    if (!fp) return NO;
+    CC_SHA256_CTX ctx;
+    CC_SHA256_Init(&ctx);
+    unsigned char buf[65536];
+    uint64_t total = 0;
+    size_t got = 0;
+    BOOL ok = YES;
+    while ((got = fread(buf, 1, sizeof(buf), fp)) > 0) {
+        total += got;
+        if (total > 256ULL * 1024ULL * 1024ULL) {
+            ok = NO;
+            break;
+        }
+        CC_SHA256_Update(&ctx, buf, (CC_LONG)got);
+    }
+    if (ferror(fp)) ok = NO;
+    fclose(fp);
+    if (!ok) return NO;
     unsigned char sum[CC_SHA256_DIGEST_LENGTH];
-    CC_SHA256(data.bytes, (CC_LONG)data.length, sum);
+    CC_SHA256_Final(sum, &ctx);
     NSMutableString *hex = [NSMutableString string];
     for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) [hex appendFormat:@"%02x", sum[i]];
     return [hex isEqualToString:wanted];

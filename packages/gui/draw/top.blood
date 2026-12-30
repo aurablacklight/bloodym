@@ -35,9 +35,11 @@ priv fn draw_fold(mut v: ui.View<Msg>, look: Covers, s: State) {
 }
 
 fn draw_top(mut v: ui.View<Msg>, look: Covers, s: State, light: ui.Color) {
-    let solid = std.f32.clamp((s.off - 20.0) / 120.0 * 0.96, 0.0, 1.0)
-    let bg = mix(ink(BACK), light, 0.30).with_alpha(solid)
-    v.row("top", ui.Box { h: px(TOP_H), gap: 4.0, align: .Center, pad: ui.Insets.xy(20.0, 0.0), style: v.style(ui.Style { bg: .Some(bg) }) }) { v =>
+    let deep: f32 = if s.core.page == .Home { 0.7 } else { 1.0 }
+    let far = std.f32.clamp(1.0 - s.off / 520.0, 0.0, 1.0)
+    let was = 0.40 * deep * far
+    let fade = ui.Gradient { from: mix(ink(BACK), light, was), to: mix(ink(BACK), light, was * 0.90), vertical: true }
+    v.row("top", ui.Box { h: px(TOP_H), gap: 4.0, align: .Center, pad: ui.Insets.xy(20.0, 0.0), style: v.style(ui.Style { gradient: .Some(fade) }) }) { v =>
         draw_fold(mut v, look, s)
         icon(mut v, look, "back", "left", "Back", Glyph { box: 32.0, size: 18.0, rgb: if s.back.is_empty() { 0x6a5f61 } else { TEXT } }, .Back)
         icon(mut v, look, "on", "right", "Forward", Glyph { box: 32.0, size: 18.0, rgb: if s.ahead.is_empty() { 0x6a5f61 } else { TEXT } }, .Ahead)

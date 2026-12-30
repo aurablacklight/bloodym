@@ -4,4 +4,5 @@ pub shareable extern service Glass {
     fn settle() = "bym_glass_settle"
     fn keep_title_bar() = "bym_glass_keep_title_bar"
     fn seen() -> i32 = "bym_glass_seen"
+    fn wake() = "bym_glass_wake"
 }

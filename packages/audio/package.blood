@@ -10,7 +10,7 @@ Package {
         }
         linux: Link {
             c_sources: ["c/sink_linux.c"]
-            libs: ["avformat", "avcodec", "avutil", "swresample", "pulse-simple", "pulse"]
+            libs: ["avformat", "avcodec", "avutil", "swresample", "pulse-simple", "pulse", "m"]
             ld_flags: ["-pthread", "-L/usr/local/lib"]
         }
         macos: Link {
@@ -19,6 +19,12 @@ Package {
             libs: ["avformat", "avcodec", "avutil", "swresample"]
             frameworks: ["AudioToolbox", "CoreAudio"]
             ld_flags: ["-pthread", "-L/opt/homebrew/lib", "-Wl,-rpath,/opt/homebrew/lib"]
+        }
+        windows: Link {
+            c_sources: ["c/sink_windows.c"]
+            include_dirs: ["c"]
+            c_flags: ["-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DCOBJMACROS"]
+            libs: ["avformat", "avcodec", "avutil", "swresample", "ole32", "kernel32"]
         }
     }
 }

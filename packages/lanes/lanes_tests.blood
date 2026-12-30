@@ -52,15 +52,15 @@ test "broken lyrics are told and leave the songs up next, a broken queue leaves 
         let l = Lanes.open()
         defer l.release()
         answer("next", "broken_lyrics")
-        assert run_next("n1", l.lyric_ids)[0] is .NextLoaded { tracks, .. } && tracks.len() == 2
-        let words = run_lyrics("n1", l.lyric_ids)
+        assert run_next("n1", l.lyric_ids, l.lyric_meta)[0] is .NextLoaded { tracks, .. } && tracks.len() == 2
+        let words = run_lyrics("n1", l.lyric_ids, l.lyric_meta)
         assert words[0] is .LyricsLoaded { result } && result.source == "none"
         assert words.len() == 2 && warns_of(words[1], "lyrics")
         answer("next", "broken_queue")
-        let news = run_next("n1", l.lyric_ids)
+        let news = run_next("n1", l.lyric_ids, l.lyric_meta)
         assert news.len() == 1 && warns_of(news[0], "up next")
         answer("lyrics", "plain")
-        assert run_lyrics("n1", l.lyric_ids)[0] is .LyricsLoaded { result } && result.text == "Sample words"
+        assert run_lyrics("n1", l.lyric_ids, l.lyric_meta)[0] is .LyricsLoaded { result } && result.text == "Sample words"
     }
 }
 

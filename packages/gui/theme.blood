@@ -78,4 +78,6 @@ pub fn flag(on: bool) -> u64 { if on { 1 } else { 0 } }
 
 pub fn on_mac() -> bool { std.os.target() == .MacOs }
 
+pub fn on_windows() -> bool { std.os.target() == .Windows }
+
 pub fn chord(letter: str) -> str { if on_mac() { "⌘$letter" } else { "Ctrl $letter" } }

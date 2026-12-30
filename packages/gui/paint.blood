@@ -51,11 +51,29 @@ pub fn sized_url(url: str, side: u32) -> str {
     "https://i.ytimg.com/vi/$id/mqdefault.jpg"
 }
 
+priv fn host_is(host: str, domain: str) -> bool {
+    host == domain || host.ends_with(".$domain")
+}
+
+priv fn cover_host_allowed(url: str) -> bool {
+    if !url.starts_with("https://") { return false }
+    let rest = url[8..url.len()].clone()
+    let host = rest.split("/")[0].split("?")[0].split(":")[0].clone()
+    if host == "music.youtube.com" { return rest.starts_with("music.youtube.com/image/") }
+    for domain in ["googleusercontent.com", "ggpht.com", "ytimg.com", "gstatic.com"] {
+        if host_is(host, domain) { return true }
+    }
+    false
+}
+
 priv fn fetch_picture(url: str) -> Vec<u8> needs { http.Client } fails { NoPicture } {
-    if !url.starts_with("https://") { fail NoPicture {} }
-    let req = http.ClientRequest.get(url)
-        .with_timeout(http.ClientTimeout { total_ms: 12_000 })
-        .with_max_response_bytes(3 * 1024 * 1024)
+    if !cover_host_allowed(url) { fail NoPicture {} }
+    let req = try {
+        http.ClientRequest.get(url)
+            .with_header("User-Agent", innertube.WEB_UA)?
+            .with_timeout(http.ClientTimeout { total_ms: 12_000 })
+            .with_max_response_bytes(3 * 1024 * 1024)
+    } catch { _ => fail NoPicture {} }
     let resp = try { http.Client.execute(req)?.filter_status_ok()? } catch { _ => fail NoPicture {} }
     resp.body
 }
@@ -171,7 +189,7 @@ priv fn paint_cover_gated(dir: str, cache: str, want: Want, gate: CoverGate) -> 
     paint_cover(dir, cache, want)?
 }
 
-pub fn cover_worker(dir: str, cache: str, wants: std.sync.Channel<Want>, out: std.sync.Channel<Painted>, wake: Wake, gate: CoverGate) needs { http.Client, std.sys.Fs, std.sys.Clock, std.os.Libc } {
+pub fn cover_worker(dir: str, cache: str, wants: std.sync.Channel<Want>, out: std.sync.Channel<Painted>, wake: Wake, gate: CoverGate) needs { http.Client, std.sys.Fs, std.sys.Clock, std.os.Libc, Glass } {
     while (try wants.recv()).ok() is .Some(want) {
         let made = try { paint_cover_gated(dir, cache, want, gate)? } catch { NoPicture {} => Painted { want: want.clone() } }
         let _ = out.try_send(move made)

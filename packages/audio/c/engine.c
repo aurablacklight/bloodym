@@ -8,12 +8,19 @@
 #include "engine.h"
 #include "sink.h"
 
+#include <ctype.h>
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/opt.h>
 #include <libswresample/swresample.h>
+#include <math.h>
+#ifdef _WIN32
+#include "win_pthread.h"
+#include <psapi.h>
+#else
 #include <pthread.h>
+#endif
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -71,6 +78,7 @@ typedef struct {
     int32_t output_tries;
     int32_t bad_packets;
     int32_t has_decoded;
+    float norm_gain;
 } DecodeCtx;
 
 struct BymEngine {
@@ -88,6 +96,8 @@ struct BymEngine {
     uint64_t next_track;
     char next_url[BYM_URL_CAP];
     char next_agent[BYM_UA_CAP];
+    int32_t next_loud_x100;
+    int32_t pending_next_loud_x100;
     uint64_t track;
     int32_t null_output;
     int32_t has_job;
@@ -95,6 +105,10 @@ struct BymEngine {
     uint64_t generation;
     char url[BYM_URL_CAP];
     char user_agent[BYM_UA_CAP];
+    int32_t loud_x100;
+    int32_t pending_loud_x100;
+    float cur_gain;
+    int32_t gain_init;
     char err_msg[BYM_ERR_CAP];
     atomic_int state;
     atomic_int failure;
@@ -263,12 +277,20 @@ static AVDictionary *build_probe_opts(void) {
 
 static AVDictionary *build_open_opts(const char *url, const char *ua) {
     AVDictionary *opts = build_probe_opts();
-    if (strncmp(url, "http://", 7) == 0 || strncmp(url, "https://", 8) == 0) {
+    int is_https = strncmp(url, "https://", 8) == 0;
+    int is_http = strncmp(url, "http://", 7) == 0;
+    if (is_https || is_http) {
         av_dict_set(&opts, "icy", "0", 0);
         av_dict_set(&opts, "reconnect", "1", 0);
         av_dict_set(&opts, "reconnect_streamed", "1", 0);
         av_dict_set(&opts, "reconnect_delay_max", "2", 0);
         av_dict_set(&opts, "rw_timeout", BYM_SILENCE_US, 0);
+        if (is_https) {
+            av_dict_set(&opts, "tls_verify", "1", 0);
+            av_dict_set(&opts, "protocol_whitelist", "https,tls,tcp", 0);
+        } else {
+            av_dict_set(&opts, "protocol_whitelist", "http,tcp", 0);
+        }
         if (ua && ua[0]) av_dict_set(&opts, "user_agent", ua, 0);
     }
     return opts;
@@ -296,7 +318,46 @@ static int32_t open_direct(DecodeCtx *c, const char *url, const char *ua) {
     return rc;
 }
 
+static int32_t host_matches(const char *host, size_t len, const char *domain) {
+    size_t dlen = strlen(domain);
+    if (len == dlen && strncmp(host, domain, dlen) == 0) return 1;
+    return len > dlen && host[len - dlen - 1] == '.' && strncmp(host + len - dlen, domain, dlen) == 0;
+}
+
+static int32_t https_host_safe(const char *host, size_t hlen) {
+    return host_matches(host, hlen, "googlevideo.com")
+        || host_matches(host, hlen, "youtube.com")
+        || host_matches(host, hlen, "example.invalid");
+}
+
+static int32_t http_host_safe(const char *host, size_t hlen) {
+    if (hlen != 9) return 0;
+    return strncmp(host, "127.0.0.1", 9) == 0 || strncmp(host, "localhost", 9) == 0;
+}
+
+static int32_t local_path_safe(const char *url) {
+    size_t seg = strcspn(url, "/\\");
+    const char *colon = (const char *)memchr(url, ':', seg);
+    if (!colon) return 1;
+    return colon == url + 1 && isalpha((unsigned char)url[0]) && (url[2] == '\\' || url[2] == '/');
+}
+
+static int32_t scheme_url_safe(const char *url, const char *scheme) {
+    const char *host = scheme + 3;
+    size_t hlen = strcspn(host, "/?#:");
+    if (hlen == 0) return 0;
+    if (strncmp(url, "https://", 8) == 0) return https_host_safe(host, hlen);
+    return strncmp(url, "http://", 7) == 0 && http_host_safe(host, hlen);
+}
+
+static int32_t url_is_safe(const char *url) {
+    if (!url || !url[0]) return 0;
+    const char *scheme = strstr(url, "://");
+    return scheme ? scheme_url_safe(url, scheme) : local_path_safe(url);
+}
+
 static int32_t open_input_fmt(DecodeCtx *c, const char *url, const char *ua) {
+    if (!url_is_safe(url)) return AVERROR(EINVAL);
     int32_t rc = bym_needs_chunk_io(url) ? open_chunked(c, url, ua) : open_direct(c, url, ua);
     return rc < 0 ? rc : avformat_find_stream_info(c->fmt, NULL);
 }
@@ -337,11 +398,21 @@ static int32_t alloc_decode_buffers(DecodeCtx *c) {
     return (c->pkt && c->frame && c->pcm) ? 0 : -1;
 }
 
-static DecodeCtx *new_source(BymEngine *e, uint64_t track, int32_t ahead) {
+static float gain_from_loudness(int32_t db_x100) {
+    if (db_x100 <= 0) return 1.0f;
+    float db = (float)db_x100 / 100.0f;
+    if (!(db > 0.0f && db <= 40.0f)) return 1.0f;
+    float g = powf(10.0f, -db / 20.0f);
+    if (g < 0.05f) return 0.05f;
+    return g > 1.0f ? 1.0f : g;
+}
+
+static DecodeCtx *new_source(BymEngine *e, uint64_t track, int32_t ahead, int32_t loud_x100) {
     DecodeCtx *c = (DecodeCtx *)calloc(1, sizeof(*c));
     if (!c) return NULL;
     c->engine = e;
     c->track = track;
+    c->norm_gain = gain_from_loudness(loud_x100);
     atomic_init(&c->ahead, ahead);
     atomic_init(&c->dropped, 0);
     return c;
@@ -354,20 +425,57 @@ static int32_t open_source(DecodeCtx *c, const char *url, const char *ua) {
     return open_decoder(c) < 0 || open_resampler(c) < 0 ? BYM_FAILURE_DECODE : BYM_FAILURE_NONE;
 }
 
-static void apply_gain(float *pcm, int32_t total_samples, int32_t vol, int32_t muted) {
-    if (muted || vol <= 0) {
-        memset(pcm, 0, (size_t)total_samples * sizeof(float));
+static float gain_target(DecodeCtx *c, int32_t vol, int32_t muted) {
+    if (muted || vol <= 0) return 0.0f;
+    float norm = (c && c->norm_gain > 0.0f) ? c->norm_gain : 1.0f;
+    return ((float)vol / 100.0f) * norm;
+}
+
+static void apply_flat_gain(float *pcm, int32_t frames, float target) {
+    if (target <= 0.0f) {
+        memset(pcm, 0, (size_t)frames * 2u * sizeof(float));
         return;
     }
-    if (vol >= 100) return;
-    float scale = (float)vol / 100.0f;
-    for (int32_t i = 0; i < total_samples; i++) pcm[i] *= scale;
+    if (target >= 0.9999f) return;
+    int32_t total = frames * 2;
+    for (int32_t i = 0; i < total; i++) pcm[i] *= target;
+}
+
+static void apply_ramp_gain(BymEngine *e, float *pcm, int32_t frames, float target, float diff) {
+    int32_t ramp = frames < 480 ? frames : 480;
+    float start = e->cur_gain;
+    float step = diff / 480.0f;
+    for (int32_t f = 0; f < ramp; f++) {
+        float g = start + step * (float)(f + 1);
+        pcm[f * 2] *= g;
+        pcm[f * 2 + 1] *= g;
+    }
+    e->cur_gain = ramp == 480 ? target : start + step * (float)ramp;
+    for (int32_t f = ramp; f < frames; f++) {
+        pcm[f * 2] *= target;
+        pcm[f * 2 + 1] *= target;
+    }
+}
+
+static void apply_gain(BymEngine *e, DecodeCtx *c, float *pcm, int32_t frames, int32_t vol, int32_t muted) {
+    float target = gain_target(c, vol, muted);
+    if (!e->gain_init) {
+        e->cur_gain = target;
+        e->gain_init = 1;
+    }
+    float diff = target - e->cur_gain;
+    if (fabsf(diff) < 0.0001f) {
+        e->cur_gain = target;
+        apply_flat_gain(pcm, frames, target);
+        return;
+    }
+    apply_ramp_gain(e, pcm, frames, target, diff);
 }
 
 static int32_t write_pcm(BymEngine *e, DecodeCtx *c, int32_t frames) {
     int32_t vol = atomic_load(&e->volume_pct);
     int32_t muted = atomic_load(&e->muted);
-    apply_gain(c->pcm, frames * 2, vol, muted);
+    apply_gain(e, c, c->pcm, frames, vol, muted);
     atomic_fetch_add(&e->frames_decoded, (uint64_t)frames);
     if (e->null_output) return 0;
     if (bym_sink_write(e->sink, c->pcm, frames, NULL, 0) == 0) return 0;
@@ -629,9 +737,9 @@ static void close_track(BymEngine *e) {
     e->tail = NULL;
 }
 
-static void run_track(BymEngine *e, const char *url, const char *ua) {
+static void run_track(BymEngine *e, const char *url, const char *ua, int32_t loud_x100) {
     atomic_store(&e->opened, 0);
-    DecodeCtx *c = new_source(e, 0, 0);
+    DecodeCtx *c = new_source(e, 0, 0, loud_x100);
     set_current(e, c);
     int32_t failure = c ? open_source(c, url, ua) : BYM_FAILURE_DECODE;
     if (failure != BYM_FAILURE_NONE) {
@@ -646,7 +754,7 @@ static void run_track(BymEngine *e, const char *url, const char *ua) {
     mark_idle(e);
 }
 
-static int32_t take_job(BymEngine *e, char *url, char *ua) {
+static int32_t take_job(BymEngine *e, char *url, char *ua, int32_t *loud_x100) {
     pthread_mutex_lock(&e->mu);
     while (!e->has_job && !atomic_load(&e->quit_req)) {
         pthread_cond_wait(&e->cv, &e->mu);
@@ -657,6 +765,7 @@ static int32_t take_job(BymEngine *e, char *url, char *ua) {
     }
     copy_cstr(url, BYM_URL_CAP, e->url);
     copy_cstr(ua, BYM_UA_CAP, e->user_agent);
+    *loud_x100 = e->loud_x100;
     e->has_job = 0;
     e->busy = 1;
     atomic_store(&e->stop_req, 0);
@@ -667,6 +776,8 @@ static int32_t take_job(BymEngine *e, char *url, char *ua) {
 static void raise_priority(void) {
 #ifdef __APPLE__
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#elif defined(_WIN32)
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
 #endif
 }
 
@@ -675,8 +786,9 @@ static void *worker_main(void *arg) {
     raise_priority();
     char url[BYM_URL_CAP];
     char ua[BYM_UA_CAP];
-    while (take_job(e, url, ua)) {
-        run_track(e, url, ua);
+    int32_t loud_x100 = 0;
+    while (take_job(e, url, ua, &loud_x100)) {
+        run_track(e, url, ua, loud_x100);
     }
     close_sink(e);
     return NULL;
@@ -706,7 +818,7 @@ static DecodeCtx *take_dropped(BymEngine *e) {
 static DecodeCtx *claim_next(BymEngine *e, char *url, char *ua) {
     pthread_mutex_lock(&e->mu);
     if (e->has_next_job && !e->next) {
-        e->next = new_source(e, e->next_track, 1);
+        e->next = new_source(e, e->next_track, 1, e->next_loud_x100);
         copy_cstr(url, BYM_URL_CAP, e->next_url);
         copy_cstr(ua, BYM_UA_CAP, e->next_agent);
         e->has_next_job = 0;
@@ -808,6 +920,8 @@ int32_t bym_load(BymEngine *e, const char *url, const char *user_agent) {
     atomic_store(&e->dur_ms, 0);
     copy_cstr(e->url, BYM_URL_CAP, url);
     copy_cstr(e->user_agent, BYM_UA_CAP, user_agent);
+    e->loud_x100 = e->pending_loud_x100;
+    e->pending_loud_x100 = 0;
     e->has_job = 1;
     e->track = 0;
     drop_next(e);
@@ -859,6 +973,8 @@ void bym_prepare(BymEngine *e, uint64_t track, const char *url, const char *user
     e->next_track = track;
     copy_cstr(e->next_url, BYM_URL_CAP, url);
     copy_cstr(e->next_agent, BYM_UA_CAP, user_agent);
+    e->next_loud_x100 = e->pending_next_loud_x100;
+    e->pending_next_loud_x100 = 0;
     e->has_next_job = url[0] != '\0';
     pthread_cond_broadcast(&e->cv);
     pthread_mutex_unlock(&e->mu);
@@ -884,6 +1000,14 @@ void bym_set_volume(BymEngine *e, int32_t volume_pct, int32_t muted) {
     int32_t clamped = volume_pct < 0 ? 0 : (volume_pct > 100 ? 100 : volume_pct);
     atomic_store(&e->volume_pct, clamped);
     atomic_store(&e->muted, muted ? 1 : 0);
+}
+
+void bym_set_loudness(BymEngine *e, int32_t next, int32_t db_x100) {
+    if (!e) return;
+    pthread_mutex_lock(&e->mu);
+    if (next) e->pending_next_loud_x100 = db_x100;
+    else e->pending_loud_x100 = db_x100;
+    pthread_mutex_unlock(&e->mu);
 }
 
 void bym_snapshot(BymEngine *e, int64_t *out) {
@@ -945,15 +1069,25 @@ int32_t bym_last_error(BymEngine *e, uint8_t *buf, int32_t cap) {
     return (int32_t)n;
 }
 
-uint64_t bym_rss_kb(void) {
 #ifdef __APPLE__
+uint64_t bym_rss_kb(void) {
     struct mach_task_basic_info info;
     mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
     if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&info, &count) == KERN_SUCCESS) {
         return (uint64_t)(info.resident_size / 1024u);
     }
     return 0;
+}
+#elif defined(_WIN32)
+uint64_t bym_rss_kb(void) {
+    PROCESS_MEMORY_COUNTERS pmc;
+    if (K32GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
+        return (uint64_t)(pmc.WorkingSetSize / 1024u);
+    }
+    return 0;
+}
 #else
+uint64_t bym_rss_kb(void) {
     FILE *f = fopen("/proc/self/statm", "r");
     if (!f) return 0;
     unsigned long size = 0;
@@ -961,5 +1095,5 @@ uint64_t bym_rss_kb(void) {
     int ok = fscanf(f, "%lu %lu", &size, &resident);
     fclose(f);
     return ok == 2 ? (uint64_t)resident * 4u : 0;
-#endif
 }
+#endif
