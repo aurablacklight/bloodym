@@ -11,23 +11,48 @@ env:
   BLOOD_VERSION: 0.0.25
 
 jobs:
+  draft:
+    runs-on: ubuntu-24.04
+    environment: release
+    timeout-minutes: 10
+    steps:
+      - name: Ensure draft release exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --title "Bloodym ${GITHUB_REF_NAME#v}" --verify-tag --generate-notes
+          [ "$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true ]
+
   mac:
+    needs: draft
     runs-on: macos-26
     environment: release
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check signing secrets
+        id: creds
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+        run: |
+          if [ -n "$CERTIFICATE" ]; then echo "ready=true" >> "$GITHUB_OUTPUT"; else echo "ready=false" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.creds.outputs.ready == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Blood
+        if: steps.creds.outputs.ready == 'true'
         run: |
           curl -fsSL "https://github.com/anomalyco/blood/raw/v$BLOOD_VERSION/tools/install/install.sh" | sh -s -- --version "$BLOOD_VERSION"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - run: blood pkg fetch
+      - if: steps.creds.outputs.ready == 'true'
+        run: blood pkg fetch
       - name: Build FFmpeg and put it where Homebrew would
+        if: steps.creds.outputs.ready == 'true'
         run: |
           scripts/ffmpeg
           ln -sfn "$PWD"/out/ffmpeg/include/* /opt/homebrew/include/
           ln -sfn "$PWD"/out/ffmpeg/lib/lib* /opt/homebrew/lib/
       - name: Load the signing certificate and the notary key
+        if: steps.creds.outputs.ready == 'true'
         env:
           CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
           CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
@@ -48,28 +73,28 @@ jobs:
           rm "$RUNNER_TEMP/certificate.p12"
           echo "NOTARY_KEY=$RUNNER_TEMP/AuthKey_$NOTARY_KEY_ID.p8" >> "$GITHUB_ENV"
       - name: Build, sign and notarize
+        if: steps.creds.outputs.ready == 'true'
         env:
           CODESIGN_IDENTITY: Developer ID Application
           NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
         run: VERSION="${GITHUB_REF_NAME#v}" scripts/package-macos
       - name: Remove the signing files
-        if: always()
+        if: always() && steps.creds.outputs.ready == 'true'
         run: |
           security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
           rm -f "$RUNNER_TEMP"/AuthKey_*.p8 "$RUNNER_TEMP/certificate.p12"
-      - name: Draft the release
+      - name: Add it to the draft
+        if: steps.creds.outputs.ready == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd out
           shasum -a 256 Bloodym.dmg > Bloodym.dmg.sha256
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
-            gh release create "$GITHUB_REF_NAME" --draft --title "Bloodym ${GITHUB_REF_NAME#v}" --verify-tag --generate-notes
           [ "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true ]
           gh release upload "$GITHUB_REF_NAME" Bloodym.dmg Bloodym.dmg.sha256 ffmpeg/ffmpeg-*.tar.xz --clobber
 
   linux:
-    needs: mac
+    needs: draft
     environment: release
     strategy:
       matrix:
@@ -98,7 +123,7 @@ jobs:
           gh release upload "$GITHUB_REF_NAME" Bloodym-*.deb Bloodym-*.deb.sha256 --clobber
 
   windows:
-    needs: mac
+    needs: draft
     environment: release
     runs-on: windows-2025
     timeout-minutes: 45
