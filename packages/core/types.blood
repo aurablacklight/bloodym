@@ -152,6 +152,23 @@ pub struct StreamInfo {
     pub duration_ms: u64 = 0
     pub expires_at_s: u64 = 0
     pub from_fallback: bool = false
+    pub loudness_db_x100: i32 = 0
+    pub has_loudness: bool = false
+}
+
+pub fn StreamInfo.quality_label(info: StreamInfo) -> str {
+    let codec = if info.mime.contains("opus") {
+        "OPUS"
+    } else if info.mime.contains("mp4a") || info.mime.contains("aac") {
+        "AAC"
+    } else if info.from_fallback {
+        "YTDLP"
+    } else {
+        ""
+    }
+    if codec.is_empty() { return "" }
+    let kbps = (info.bitrate + 500) / 1000
+    if kbps > 0 { "$codec ${kbps}k" } else { codec }
 }
 
 @derive(Eq)

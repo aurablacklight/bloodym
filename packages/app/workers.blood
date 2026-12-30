@@ -7,7 +7,10 @@ pub layer FromTerminal(waker: terminal.Waker): lanes.Front needs { terminal.Term
 
 pub fn flush_effects(mut s: core.State, l: lanes.Lanes) {
     let asks = std.mem.replace(mut s.asks, [])
-    for ask in move asks { l.take(.Core(move ask)) }
+    for ask in move asks {
+        if ask is .FetchLyrics { .. } && s.current_track() is .Some(t) { l.note_track(t.clone()) }
+        l.take(.Core(move ask))
+    }
     let orders = std.mem.replace(mut s.orders, [])
     for order in move orders { l.order(move order) }
 }

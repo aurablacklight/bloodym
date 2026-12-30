@@ -15,6 +15,7 @@ pub shareable extern service Native {
     fn prepare(h: Handle, track: u64, url: std.ffi.CStr, ua: std.ffi.CStr) = "bym_prepare"
     fn seek_ms(h: Handle, track: u64, target_ms: i64) = "bym_seek_ms"
     fn set_volume(h: Handle, volume_pct: i32, muted: i32) = "bym_set_volume"
+    fn set_loudness(h: Handle, next: i32, db_x100: i32) = "bym_set_loudness"
     fn snapshot(h: Handle, @ptr mut out: [i64]) = "bym_snapshot"
     fn state_seq(h: Handle) -> u64 = "bym_state_seq"
     fn wait_change(h: Handle, seen_seq: u64) -> u64 = "bym_wait_change"
@@ -127,6 +128,10 @@ pub fn Player.seek_ms(p: Player, track: u64, target_ms: u64) needs { Native } {
 
 pub fn Player.set_volume(p: Player, volume_pct: u8, muted: bool) needs { Native } {
     Native.set_volume(p.handle, volume_pct.to_i32(), if muted { 1 } else { 0 })
+}
+
+pub fn Player.set_loudness(p: Player, next: bool, db_x100: i32) needs { Native } {
+    Native.set_loudness(p.handle, if next { 1 } else { 0 }, db_x100)
 }
 
 pub fn Player.snapshot(p: Player) -> Snapshot needs { Native } {

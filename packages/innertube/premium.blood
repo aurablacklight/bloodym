@@ -52,7 +52,12 @@ pub fn Desk.seat(mut d: Desk, account: Account) needs { http.Client, std.sys.Clo
 }
 
 priv fn Desk.unseal(mut d: Desk, sealed: Sealed) -> Option<core.StreamInfo> needs { http.Client, std.sys.Fs, std.sys.Process, JscUnlock } {
-    let found: Reach = if d.lock.open(sealed) is .Some(url) { reach(url) } else { .Refused }
+    let opened: Option<str> = if sealed.signature.is_empty() && sealed.url.starts_with("https://") {
+        .Some(sealed.url.clone())
+    } else {
+        d.lock.open(sealed)
+    }
+    let found: Reach = if opened is .Some(url) { reach(url) } else { .Refused }
     match found {
         .Served { url } => {
             d.lock.turned()
@@ -60,15 +65,20 @@ priv fn Desk.unseal(mut d: Desk, sealed: Sealed) -> Option<core.StreamInfo> need
             info.url = url.clone()
             return .Some(info)
         }
-        .Refused => d.lock.jam()
+        .Refused => if !sealed.signature.is_empty() { d.lock.jam() }
         .Lost => {}
     }
     .None
 }
 
 priv fn Desk.resolve_own(mut d: Desk, video_id: str) -> Option<core.StreamInfo> needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, JscUnlock } {
-    if !d.account.signed_in() || d.plan == .Free || !d.lock.ready() { return .None }
-    let .Some(sealed) = d.offer(video_id, d.lock.stamp).best else { return .None }
+    if !d.account.signed_in() || d.plan == .Free { return .None }
+    let has_lock = d.lock.ready()
+    let stamp = if has_lock { d.lock.stamp } else { 0 }
+    if !has_lock && d.plan != .Premium { return .None }
+    let offer = d.offer(video_id, stamp)
+    let .Some(sealed) = offer.best else { return .None }
+    if !sealed.signature.is_empty() && !has_lock { return .None }
     d.plan = .Premium
     d.unseal(sealed)
 }

@@ -15,6 +15,7 @@ void bym_stop(BymEngine *engine);
 void bym_prepare(BymEngine *engine, uint64_t track, const char *url, const char *user_agent);
 void bym_seek_ms(BymEngine *engine, uint64_t track, int64_t target_ms);
 void bym_set_volume(BymEngine *engine, int32_t volume_pct, int32_t muted);
+void bym_set_loudness(BymEngine *engine, int32_t next, int32_t db_x100);
 void bym_snapshot(BymEngine *engine, int64_t *out);
 uint64_t bym_state_seq(BymEngine *engine);
 uint64_t bym_wait_change(BymEngine *engine, uint64_t seen_seq);

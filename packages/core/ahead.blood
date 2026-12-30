@@ -32,6 +32,7 @@ pub fn prepare_ahead(mut s: State) {
     if s.follower() is .Some((track, info)) {
         if s.ahead is .Some(a) && a.track == track && a.info.url == info.url { return }
         s.takes += 1
+        if info.has_loudness { s.orders.push(.SetLoudness { next: true, db_x100: info.loudness_db_x100 }) }
         s.orders.push(.Prepare { take: s.takes, url: info.url.clone(), user_agent: info.user_agent.clone() })
         s.ahead = .Some(Ahead { take: s.takes, track, info })
     } else if s.ahead is .Some(_) {

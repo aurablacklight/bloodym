@@ -410,33 +410,91 @@ pub fn parse_guest(raw: [u8]) -> str {
     read_str(rc, "visitorData")
 }
 
-fn score_format(mime: str, bitrate: u64) -> u64 {
-    if !mime.starts_with("audio/") { return 0 }
-    let bonus: u64 = if mime.contains("opus") { 1_000_000 } else { 0 }
-    bitrate + bonus
+priv fn read_f64(c: std.json.Cursor, key: str) -> Option<f64> {
+    (try c.opt_f64(key)).ok() ?? .None
 }
 
-priv fn parse_audio_format(f: std.json.Cursor, ua: str, expires_s: u64) -> Option<(u64, core.StreamInfo)> {
+priv fn read_bool(c: std.json.Cursor, key: str) -> Option<bool> {
+    (try c.opt_bool(key)).ok() ?? .None
+}
+
+fn loudness_x100_of(v: f64) -> Option<i32> {
+    if !(v >= -40.0 && v <= 40.0) { return .None }
+    let scaled = v * 100.0
+    let rounded = if scaled >= 0.0 { scaled + 0.5 } else { scaled - 0.5 }
+    .Some(rounded.to_i32())
+}
+
+fn player_loudness_x100(root: std.json.Cursor) -> Option<i32> {
+    let .Some(cfg) = reach_in(root, "playerConfig.audioConfig") else { return .None }
+    let .Some(v) = read_f64(cfg, "loudnessDb") else { return .None }
+    loudness_x100_of(v)
+}
+
+fn format_loudness_x100(f: std.json.Cursor, fallback: Option<i32>) -> Option<i32> {
+    if read_f64(f, "loudnessDb") is .Some(v) {
+        if loudness_x100_of(v) is .Some(db) { return .Some(db) }
+    }
+    fallback
+}
+
+fn is_original_audio(f: std.json.Cursor) -> bool {
+    let .Some(track) = opt_obj(f, "audioTrack") else { return true }
+    if read_bool(track, "audioIsDefault") == .Some(true) { return true }
+    let name = read_str(track, "displayName")
+    if name.contains("original") || name.contains("Original") { return true }
+    let id = read_str(track, "id")
+    id.ends_with(".4")
+}
+
+fn score_format_with(mime: str, bitrate: u64, original: bool) -> u64 {
+    if !mime.starts_with("audio/") { return 0 }
+    let lang_bonus: u64 = if original { 10_000_000 } else { 0 }
+    let codec_bonus: u64 = if mime.contains("opus") { 24_000 } else { 0 }
+    lang_bonus + bitrate + codec_bonus
+}
+
+fn score_format(mime: str, bitrate: u64) -> u64 {
+    score_format_with(mime, bitrate, true)
+}
+
+priv fn parse_audio_format(f: std.json.Cursor, ua: str, expires_s: u64, fallback_loud: Option<i32>) -> Option<(u64, core.StreamInfo)> {
     let url = read_str(f, "url")
     let mime = read_str(f, "mimeType")
     let bitrate = read_u64(f, "bitrate")
     if !url.starts_with("https://") || !mime.starts_with("audio/") { return .None }
-    let sc = std.num.max(score_format(mime, bitrate), 1)
+    let sc = std.num.max(score_format_with(mime, bitrate, is_original_audio(f)), 1)
     let dur_ms = read_u64(f, "approxDurationMs")
-    .Some((sc, core.StreamInfo { url, user_agent: ua.clone(), mime, bitrate, duration_ms: dur_ms, expires_at_s: expires_s }))
+    let loud = format_loudness_x100(f, fallback_loud)
+    .Some((sc, core.StreamInfo {
+        url
+        user_agent: ua.clone()
+        mime
+        bitrate
+        duration_ms: dur_ms
+        expires_at_s: expires_s
+        loudness_db_x100: loud ?? 0
+        has_loudness: loud is .Some(_)
+    }))
 }
 
-priv fn pick_best_audio(af: std.json.Cursor, ua: str, exp: u64) -> Option<core.StreamInfo> {
+priv fn pick_best_audio(af: std.json.Cursor, ua: str, exp: u64, fallback_loud: Option<i32>) -> Option<core.StreamInfo> {
     let best_score: u64 = 0
     let best: Option<core.StreamInfo> = .None
     let cur = af
     while ((try cur.next_elem()).ok() ?? .None) is .Some(f) {
-        if parse_audio_format(f, ua, exp) is .Some((sc, info)) && sc > best_score {
+        if parse_audio_format(f, ua, exp, fallback_loud) is .Some((sc, info)) && sc > best_score {
             best_score = sc
             best = .Some(move info)
         }
     }
     best
+}
+
+fn has_sabr_url(raw: [u8]) -> bool {
+    let .Some(root) = document(raw) else { return false }
+    let .Some(sd) = opt_obj(root, "streamingData") else { return false }
+    !read_str(sd, "serverAbrStreamingUrl").is_empty()
 }
 
 fn player_formats(raw: [u8]) -> Option<(std.json.Cursor, u64)> from { raw } {
@@ -484,5 +542,6 @@ fn asks_for_human(raw: [u8]) -> bool {
 
 pub fn parse_player(raw: [u8], ua: str) -> Option<core.StreamInfo> {
     let .Some((af, exp)) = player_formats(raw) else { return .None }
-    pick_best_audio(af, ua, exp)
+    let fallback_loud = player_loudness_x100(std.json.Cursor.new(raw))
+    pick_best_audio(af, ua, exp, fallback_loud)
 }

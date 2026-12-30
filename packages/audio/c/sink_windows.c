@@ -123,6 +123,9 @@ static IMMNotificationClientVtbl g_notify_vtbl = {
     notify_prop
 };
 
+typedef HANDLE (WINAPI *BymAvSetMmFn)(LPCWSTR, LPDWORD);
+typedef BOOL (WINAPI *BymAvRevertMmFn)(HANDLE);
+
 struct BymSink {
     IMMDeviceEnumerator *enumerator;
     IMMDevice *device;
@@ -132,6 +135,9 @@ struct BymSink {
     BymNotify *notify;
     HANDLE audio_event;
     HANDLE wake_event;
+    HMODULE avrt_dll;
+    HANDLE mmcss_task;
+    BymAvRevertMmFn av_revert;
     SRWLOCK mu;
     BymStop stop;
     UINT32 buffer_frames;
@@ -212,6 +218,17 @@ static HRESULT open_device(BymSink *s) {
     return init_client(s);
 }
 
+static void register_mmcss(BymSink *s) {
+    s->avrt_dll = LoadLibraryW(L"avrt.dll");
+    if (!s->avrt_dll) return;
+    BymAvSetMmFn set_fn = (BymAvSetMmFn)(void *)GetProcAddress(s->avrt_dll, "AvSetMmThreadCharacteristicsW");
+    s->av_revert = (BymAvRevertMmFn)(void *)GetProcAddress(s->avrt_dll, "AvRevertMmThreadCharacteristics");
+    if (set_fn) {
+        DWORD task_idx = 0;
+        s->mmcss_task = set_fn(L"Pro Audio", &task_idx);
+    }
+}
+
 BymSink *bym_sink_open(int32_t sample_rate, BymStop stop, char *err_buf, int32_t err_cap) {
     BymSink *s = (BymSink *)calloc(1, sizeof(BymSink));
     if (!s) return NULL;
@@ -229,7 +246,10 @@ BymSink *bym_sink_open(int32_t sample_rate, BymStop stop, char *err_buf, int32_t
         return NULL;
     }
     HRESULT hr = open_device(s);
-    if (SUCCEEDED(hr)) return s;
+    if (SUCCEEDED(hr)) {
+        register_mmcss(s);
+        return s;
+    }
     put_hr_err(err_buf, err_cap, hr);
     bym_sink_close(s);
     return NULL;
@@ -410,6 +430,8 @@ void bym_sink_close(BymSink *s) {
     if (s->enumerator) IMMDeviceEnumerator_Release(s->enumerator);
     if (s->audio_event) CloseHandle(s->audio_event);
     if (s->wake_event) CloseHandle(s->wake_event);
+    if (s->mmcss_task && s->av_revert) s->av_revert(s->mmcss_task);
+    if (s->avrt_dll) FreeLibrary(s->avrt_dll);
     if (s->com_init) CoUninitialize();
     free(s);
 }

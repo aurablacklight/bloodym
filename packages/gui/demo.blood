@@ -57,5 +57,6 @@ pub fn demo_playing(mut s: State, dir: str) needs { std.sys.Fs } {
     s.from = "playlist:0"
     let id = if s.core.current_track() is .Some(t) { t.id.clone() } else { "" }
     let .Some(info) = innertube.parse_player(fixture(dir, "player.json").view_of(), "") else { return }
+    s.core.play.quality = info.quality_label()
     s.core.cache_stream(id, move info)
 }

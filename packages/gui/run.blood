@@ -86,7 +86,12 @@ fn Lines.admit(l: Lines, account: innertube.Account) {
 
 priv fn Lines.pass(l: Lines, mut s: State) {
     let errands = std.mem.replace(mut s.errands, [])
-    for errand in move errands { l.hand_out(move errand) }
+    for errand in move errands {
+        if errand is .Core(.FetchLyrics { .. }) && s.core.current_track() is .Some(t) {
+            l.lanes.note_track(t.clone())
+        }
+        l.hand_out(move errand)
+    }
     let orders = std.mem.replace(mut s.core.orders, [])
     for order in move orders { l.lanes.order(move order) }
 }

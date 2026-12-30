@@ -13,6 +13,8 @@
 #define BYM_JS_STACK_LIMIT (8u * 1024u * 1024u)
 #define BYM_JS_TIMEOUT_MS 30000ULL
 #define BYM_MAX_FILE_BYTES (16u * 1024u * 1024u)
+#define BYM_MAX_OUT_BYTES 16384u
+#define BYM_JOB_MEM_LIMIT (768ULL * 1024ULL * 1024ULL)
 
 static const char *kShim =
     "function require(name) { return (lib.lib ?? lib)[name]; }\n"
@@ -184,12 +186,30 @@ static int do_unlock(const char *script_path, const char *sig, const char *pace)
     char *out = run_js(parts, 1, given, 3);
     free(script);
     if (!out) return 1;
+    if (strlen(out) > BYM_MAX_OUT_BYTES) {
+        free(out);
+        return 1;
+    }
     puts(out);
     free(out);
     return fflush(stdout) == 0 ? 0 : 1;
 }
 
+static void apply_job_limits(void) {
+    HANDLE job = CreateJobObjectW(NULL, NULL);
+    if (!job) return;
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION info;
+    memset(&info, 0, sizeof(info));
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+    info.ProcessMemoryLimit = (SIZE_T)BYM_JOB_MEM_LIMIT;
+    if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info, sizeof(info))
+        || !AssignProcessToJobObject(job, GetCurrentProcess())) {
+        CloseHandle(job);
+    }
+}
+
 int main(int argc, char **argv) {
+    apply_job_limits();
     if (argc == 4 && strcmp(argv[1], "prepare") == 0) return do_prepare(argv[2], argv[3]);
     if (argc == 5 && strcmp(argv[1], "unlock") == 0) return do_unlock(argv[2], argv[3], argv[4]);
     fputs("usage: bloodym-unlock prepare PLAYER OUT | unlock SCRIPT SIGNATURE PACE\n", stderr);

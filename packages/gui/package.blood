@@ -15,7 +15,7 @@ Package {
             c_sources: ["c/glass_windows.c", "c/now_playing_windows.c", "c/cred_windows.c"]
             include_dirs: ["c"]
             c_flags: ["-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DCOBJMACROS", "-DCINTERFACE"]
-            libs: ["user32", "dwmapi", "crypt32", "ole32", "runtimeobject"]
+            libs: ["user32", "dwmapi", "crypt32", "ole32", "runtimeobject", "shcore"]
         }
     }
     deps: [

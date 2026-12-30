@@ -11,10 +11,13 @@
 #include "now_playing.h"
 
 #include <windows.h>
+#include <objbase.h>
 #include <roapi.h>
+#include <shcore.h>
 #include <winstring.h>
 #include <systemmediatransportcontrolsinterop.h>
 #include <windows.media.h>
+#include <windows.storage.streams.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,22 +32,44 @@ static const IID BYM_IID_ISmtcInterop = {
 static const IID BYM_IID_ISmtc = {
     0x99fa3ff4, 0x1742, 0x42a6, { 0x90, 0x2e, 0x08, 0x7d, 0x41, 0xf9, 0x65, 0xec }
 };
+static const IID BYM_IID_ISmtc2 = {
+    0xea98d2f6, 0x7f3c, 0x4af2, { 0xa5, 0x86, 0x72, 0x88, 0x98, 0x08, 0xef, 0xb1 }
+};
+static const IID BYM_IID_ITimelineProps = {
+    0x5125316a, 0xc3a2, 0x475b, { 0x85, 0x07, 0x93, 0x53, 0x4d, 0xc8, 0x8f, 0x15 }
+};
 static const IID BYM_IID_IMusicProps2 = {
     0x00368462, 0x97d3, 0x44b9, { 0xb0, 0x0f, 0x00, 0x8a, 0xfc, 0xef, 0xaf, 0x18 }
 };
 static const IID BYM_IID_IButtonHandler = {
     0x0557e996, 0x7b23, 0x5bae, { 0xaa, 0x81, 0xea, 0x0d, 0x67, 0x11, 0x43, 0xa4 }
 };
+static const IID BYM_IID_ISeekHandler = {
+    0x44e34f15, 0xbdc0, 0x50a7, { 0xac, 0xe4, 0x39, 0xe9, 0x1f, 0xb7, 0x53, 0xf1 }
+};
+static const IID BYM_IID_IRandomAccessStream = {
+    0x905a0fe1, 0xbc53, 0x11df, { 0x8c, 0x49, 0x00, 0x1e, 0x4f, 0xc6, 0x86, 0xda }
+};
+static const IID BYM_IID_IRandomAccessStreamRefStatics = {
+    0x857309dc, 0x3fbf, 0x4e7d, { 0x98, 0x6f, 0xef, 0x3b, 0x1a, 0x07, 0xa9, 0x64 }
+};
 static const IID BYM_IID_IAgileObject = {
     0x94ea2b94, 0xe9cc, 0x49e0, { 0xc0, 0xff, 0xee, 0x64, 0xca, 0x8f, 0x5b, 0x90 }
 };
 
 typedef __x_ABI_CWindows_CMedia_CISystemMediaTransportControls BymSmtc;
+typedef __x_ABI_CWindows_CMedia_CISystemMediaTransportControls2 BymSmtc2;
+typedef __x_ABI_CWindows_CMedia_CISystemMediaTransportControlsTimelineProperties BymTimeline;
 typedef __x_ABI_CWindows_CMedia_CISystemMediaTransportControlsDisplayUpdater BymUpdater;
 typedef __x_ABI_CWindows_CMedia_CIMusicDisplayProperties BymMusicProps;
 typedef __x_ABI_CWindows_CMedia_CIMusicDisplayProperties2 BymMusicProps2;
 typedef __x_ABI_CWindows_CMedia_CISystemMediaTransportControlsButtonPressedEventArgs BymBtnArgs;
+typedef __x_ABI_CWindows_CMedia_CIPlaybackPositionChangeRequestedEventArgs BymSeekArgs;
 typedef __FITypedEventHandler_2_Windows__CMedia__CSystemMediaTransportControls_Windows__CMedia__CSystemMediaTransportControlsButtonPressedEventArgs BymBtnHandler;
+typedef __FITypedEventHandler_2_Windows__CMedia__CSystemMediaTransportControls_Windows__CMedia__CPlaybackPositionChangeRequestedEventArgs BymSeekHandler;
+typedef __x_ABI_CWindows_CStorage_CStreams_CIRandomAccessStream BymRas;
+typedef __x_ABI_CWindows_CStorage_CStreams_CIRandomAccessStreamReference BymRasRef;
+typedef __x_ABI_CWindows_CStorage_CStreams_CIRandomAccessStreamReferenceStatics BymRasRefStatics;
 
 static struct {
     SRWLOCK lock;
@@ -53,9 +78,13 @@ static struct {
     uint32_t allows;
     int32_t open;
     BymSmtc *smtc;
+    BymSmtc2 *smtc2;
     BymUpdater *updater;
+    BymRasRef *thumb;
     EventRegistrationToken btn_token;
+    EventRegistrationToken seek_token;
     int32_t has_token;
+    int32_t has_seek_token;
     int32_t ro_init;
 } g_now = { .lock = SRWLOCK_INIT };
 
@@ -129,7 +158,54 @@ static struct __FITypedEventHandler_2_Windows__CMedia__CSystemMediaTransportCont
     btn_invoke
 };
 
+typedef struct {
+    BymSeekHandler iface;
+    atomic_int refs;
+} SeekCallback;
+
+static HRESULT STDMETHODCALLTYPE seek_qi(BymSeekHandler *self, REFIID riid, void **out) {
+    if (!out) return E_POINTER;
+    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &BYM_IID_ISeekHandler) || IsEqualIID(riid, &BYM_IID_IAgileObject)) {
+        *out = self;
+        self->lpVtbl->AddRef(self);
+        return S_OK;
+    }
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE seek_addref(BymSeekHandler *self) {
+    SeekCallback *cb = (SeekCallback *)self;
+    return (ULONG)atomic_fetch_add(&cb->refs, 1) + 1;
+}
+
+static ULONG STDMETHODCALLTYPE seek_release(BymSeekHandler *self) {
+    SeekCallback *cb = (SeekCallback *)self;
+    int32_t left = atomic_fetch_sub(&cb->refs, 1) - 1;
+    if (left == 0) free(cb);
+    return (ULONG)left;
+}
+
+static HRESULT STDMETHODCALLTYPE seek_invoke(BymSeekHandler *self, BymSmtc *sender, BymSeekArgs *args) {
+    (void)self;
+    (void)sender;
+    if (!args) return S_OK;
+    struct __x_ABI_CWindows_CFoundation_CTimeSpan ts;
+    if (FAILED(args->lpVtbl->get_RequestedPlaybackPosition(args, &ts))) return S_OK;
+    if (ts.Duration < 0) return S_OK;
+    push_order(BYM_ORDER_SEEK, BYM_CAN_SEEK, (uint64_t)(ts.Duration / 10000));
+    return S_OK;
+}
+
+static struct __FITypedEventHandler_2_Windows__CMedia__CSystemMediaTransportControls_Windows__CMedia__CPlaybackPositionChangeRequestedEventArgsVtbl g_seek_vtbl = {
+    seek_qi,
+    seek_addref,
+    seek_release,
+    seek_invoke
+};
+
 static BtnCallback *g_btn_cb = NULL;
+static SeekCallback *g_seek_cb = NULL;
 
 typedef struct {
     DWORD pid;
@@ -177,6 +253,16 @@ static int ensure_smtc(void) {
             g_now.has_token = 1;
         }
     }
+    if (SUCCEEDED(g_now.smtc->lpVtbl->QueryInterface(g_now.smtc, &BYM_IID_ISmtc2, (void **)&g_now.smtc2)) && g_now.smtc2) {
+        g_seek_cb = (SeekCallback *)calloc(1, sizeof(SeekCallback));
+        if (g_seek_cb) {
+            g_seek_cb->iface.lpVtbl = &g_seek_vtbl;
+            atomic_init(&g_seek_cb->refs, 1);
+            if (SUCCEEDED(g_now.smtc2->lpVtbl->add_PlaybackPositionChangeRequested(g_now.smtc2, &g_seek_cb->iface, &g_now.seek_token))) {
+                g_now.has_seek_token = 1;
+            }
+        }
+    }
     return 1;
 }
 
@@ -195,6 +281,102 @@ static HSTRING hstring_from_utf8(const uint8_t *bytes, size_t len) {
     WindowsCreateString(w, (UINT32)wn, &h);
     free(w);
     return h;
+}
+
+static void update_timeline(const BymNowFacts *facts) {
+    if (!g_now.smtc2 || !facts || facts->dur_ms == 0) return;
+    HSTRING cls = NULL;
+    HSTRING_HEADER hdr;
+    const wchar_t *name = L"Windows.Media.SystemMediaTransportControlsTimelineProperties";
+    if (FAILED(WindowsCreateStringReference(name, (UINT32)wcslen(name), &hdr, &cls))) return;
+    IInspectable *insp = NULL;
+    if (FAILED(RoActivateInstance(cls, &insp)) || !insp) return;
+    BymTimeline *tp = NULL;
+    HRESULT hr = insp->lpVtbl->QueryInterface(insp, &BYM_IID_ITimelineProps, (void **)&tp);
+    insp->lpVtbl->Release(insp);
+    if (FAILED(hr) || !tp) return;
+    struct __x_ABI_CWindows_CFoundation_CTimeSpan zero = { 0 };
+    struct __x_ABI_CWindows_CFoundation_CTimeSpan dur = { (INT64)(facts->dur_ms * 10000ULL) };
+    struct __x_ABI_CWindows_CFoundation_CTimeSpan pos = { (INT64)(facts->pos_ms * 10000ULL) };
+    tp->lpVtbl->put_StartTime(tp, zero);
+    tp->lpVtbl->put_EndTime(tp, dur);
+    tp->lpVtbl->put_MinSeekTime(tp, zero);
+    tp->lpVtbl->put_MaxSeekTime(tp, (facts->allows & BYM_CAN_SEEK) ? dur : zero);
+    tp->lpVtbl->put_Position(tp, pos);
+    g_now.smtc2->lpVtbl->UpdateTimelineProperties(g_now.smtc2, tp);
+    tp->lpVtbl->Release(tp);
+}
+
+static void put_le16(uint8_t *p, uint16_t v) {
+    p[0] = (uint8_t)(v & 0xffu);
+    p[1] = (uint8_t)((v >> 8) & 0xffu);
+}
+
+static void put_le32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v & 0xffu);
+    p[1] = (uint8_t)((v >> 8) & 0xffu);
+    p[2] = (uint8_t)((v >> 16) & 0xffu);
+    p[3] = (uint8_t)((v >> 24) & 0xffu);
+}
+
+static HGLOBAL build_bmp_global(const uint8_t *rgba, uint32_t side) {
+    uint64_t pixels = (uint64_t)side * (uint64_t)side * 4ULL;
+    uint64_t total = 54ULL + pixels;
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)total);
+    if (!mem) return NULL;
+    uint8_t *dst = (uint8_t *)GlobalLock(mem);
+    if (!dst) {
+        GlobalFree(mem);
+        return NULL;
+    }
+    memset(dst, 0, 54);
+    dst[0] = 'B';
+    dst[1] = 'M';
+    put_le32(dst + 2, (uint32_t)total);
+    put_le32(dst + 10, 54u);
+    put_le32(dst + 14, 40u);
+    put_le32(dst + 18, side);
+    put_le32(dst + 22, (uint32_t)(-(int32_t)side));
+    put_le16(dst + 26, 1u);
+    put_le16(dst + 28, 32u);
+    put_le32(dst + 34, (uint32_t)pixels);
+    uint8_t *out = dst + 54;
+    size_t count = (size_t)side * (size_t)side;
+    for (size_t i = 0; i < count; i++) {
+        out[i * 4 + 0] = rgba[i * 4 + 2];
+        out[i * 4 + 1] = rgba[i * 4 + 1];
+        out[i * 4 + 2] = rgba[i * 4 + 0];
+        out[i * 4 + 3] = rgba[i * 4 + 3];
+    }
+    GlobalUnlock(mem);
+    return mem;
+}
+
+static BymRasRef *make_thumb_ref(const uint8_t *rgba, uint32_t side) {
+    HGLOBAL mem = build_bmp_global(rgba, side);
+    if (!mem) return NULL;
+    IStream *stm = NULL;
+    if (FAILED(CreateStreamOnHGlobal(mem, TRUE, &stm)) || !stm) {
+        GlobalFree(mem);
+        return NULL;
+    }
+    BymRas *ras = NULL;
+    HRESULT hr = CreateRandomAccessStreamOverStream(stm, BSOS_DEFAULT, &BYM_IID_IRandomAccessStream, (void **)&ras);
+    IStream_Release(stm);
+    if (FAILED(hr) || !ras) return NULL;
+    HSTRING cls = NULL;
+    HSTRING_HEADER hdr;
+    const wchar_t *name = L"Windows.Storage.Streams.RandomAccessStreamReference";
+    BymRasRef *ref = NULL;
+    if (SUCCEEDED(WindowsCreateStringReference(name, (UINT32)wcslen(name), &hdr, &cls))) {
+        BymRasRefStatics *statics = NULL;
+        if (SUCCEEDED(RoGetActivationFactory(cls, &BYM_IID_IRandomAccessStreamRefStatics, (void **)&statics)) && statics) {
+            statics->lpVtbl->CreateFromStream(statics, ras, &ref);
+            statics->lpVtbl->Release(statics);
+        }
+    }
+    ras->lpVtbl->Release(ras);
+    return ref;
 }
 
 int32_t bym_now_open(int32_t wake_fd) {
@@ -216,6 +398,18 @@ void bym_now_close(void) {
     g_now.count = 0;
     g_now.allows = 0;
     ReleaseSRWLockExclusive(&g_now.lock);
+    if (g_now.smtc2) {
+        if (g_now.has_seek_token) {
+            g_now.smtc2->lpVtbl->remove_PlaybackPositionChangeRequested(g_now.smtc2, g_now.seek_token);
+            g_now.has_seek_token = 0;
+        }
+        g_now.smtc2->lpVtbl->Release(g_now.smtc2);
+        g_now.smtc2 = NULL;
+    }
+    if (g_seek_cb) {
+        g_seek_cb->iface.lpVtbl->Release(&g_seek_cb->iface);
+        g_seek_cb = NULL;
+    }
     if (g_now.smtc) {
         if (g_now.has_token) {
             g_now.smtc->lpVtbl->remove_ButtonPressed(g_now.smtc, g_now.btn_token);
@@ -226,6 +420,10 @@ void bym_now_close(void) {
     if (g_btn_cb) {
         g_btn_cb->iface.lpVtbl->Release(&g_btn_cb->iface);
         g_btn_cb = NULL;
+    }
+    if (g_now.thumb) {
+        g_now.thumb->lpVtbl->Release(g_now.thumb);
+        g_now.thumb = NULL;
     }
     if (g_now.updater) {
         g_now.updater->lpVtbl->Release(g_now.updater);
@@ -258,6 +456,7 @@ void bym_now_show(const uint8_t *title, size_t title_len, const uint8_t *artist,
     enum __x_ABI_CWindows_CMedia_CMediaPlaybackStatus st =
         facts->state == BYM_NOW_PAUSED ? MediaPlaybackStatus_Paused : MediaPlaybackStatus_Playing;
     g_now.smtc->lpVtbl->put_PlaybackStatus(g_now.smtc, st);
+    update_timeline(facts);
     if (!g_now.updater) return;
     g_now.updater->lpVtbl->put_Type(g_now.updater, MediaPlaybackType_Music);
     BymMusicProps *mp = NULL;
@@ -283,13 +482,26 @@ void bym_now_show(const uint8_t *title, size_t title_len, const uint8_t *artist,
         }
         mp->lpVtbl->Release(mp);
     }
+    if (g_now.thumb) g_now.updater->lpVtbl->put_Thumbnail(g_now.updater, g_now.thumb);
     g_now.updater->lpVtbl->Update(g_now.updater);
 }
 
 void bym_now_art(const uint8_t *rgba, size_t len, uint32_t side) {
-    (void)rgba;
-    (void)len;
-    (void)side;
+    if (g_now.thumb) {
+        g_now.thumb->lpVtbl->Release(g_now.thumb);
+        g_now.thumb = NULL;
+    }
+    if (!ensure_smtc() || !g_now.updater) return;
+    if (!rgba || side == 0 || side > 4096 || (uint64_t)side * (uint64_t)side * 4ULL > len) {
+        g_now.updater->lpVtbl->put_Thumbnail(g_now.updater, NULL);
+        g_now.updater->lpVtbl->Update(g_now.updater);
+        return;
+    }
+    g_now.thumb = make_thumb_ref(rgba, side);
+    if (g_now.thumb) {
+        g_now.updater->lpVtbl->put_Thumbnail(g_now.updater, g_now.thumb);
+        g_now.updater->lpVtbl->Update(g_now.updater);
+    }
 }
 
 int32_t bym_now_take(BymNowOrder *out) {

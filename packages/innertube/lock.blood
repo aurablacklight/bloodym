@@ -3,6 +3,7 @@ namespace innertube
 priv const PLAYER_LIMIT: u64 = 8 * 1024 * 1024
 priv const STRIKES_OUT: u64 = 3
 priv const UNLOCK_BUF: i32 = 4096
+priv const SOLVER_TAG: str = "ejs-v1"
 
 pub shareable extern service JscUnlock {
     fn unlock(script: std.ffi.CStr, sig: std.ffi.CStr, pace: std.ffi.CStr, @ptr mut buf: [u8], cap: i32) -> i32 = "bym_jsc_unlock"
@@ -51,8 +52,10 @@ priv fn Lock.names(l: Lock) -> Vec<str> needs { std.sys.Fs } {
 }
 
 priv fn is_cache_name(name: str) -> bool {
-    if !name.ends_with(".js") { return false }
-    let body = name[0..name.len() - 3].clone()
+    if !name.ends_with(".$SOLVER_TAG.js") { return false }
+    let suffix_len = SOLVER_TAG.len() + 4
+    if name.len() <= suffix_len { return false }
+    let body = name[0..name.len() - suffix_len].clone()
     let parts = body.split(".")
     if parts.len() != 2 || parts[0].is_empty() || parts[1].is_empty() { return false }
     leading(parts[0], is_hex).len() == parts[0].len() && leading(parts[1], is_digit).len() == parts[1].len()
@@ -70,7 +73,7 @@ priv fn Lock.recall(mut l: Lock) -> bool needs { std.sys.Fs } {
 
 priv fn Lock.drop_old(l: Lock, id: str) needs { std.sys.Fs } {
     for name in l.names() {
-        if !name.starts_with("$id.") { let _ = (try std.sys.Fs.remove("${l.dir}/$name")).ok() }
+        if !(name.starts_with("$id.") && name.ends_with(".$SOLVER_TAG.js")) { let _ = (try std.sys.Fs.remove("${l.dir}/$name")).ok() }
     }
 }
 
@@ -85,7 +88,7 @@ priv fn Lock.prepare(mut l: Lock, id: str) -> bool needs { http.Client, std.sys.
     let .Some(player) = fetch_page("https://www.youtube.com/s/player/$id/player_ias.vflset/en_US/base.js") else { return false }
     let stamp = player_stamp(std.text.from_utf8_lossy(player.view_of()))
     let raw = "${l.dir}/$id.raw"
-    let script = "${l.dir}/$id.$stamp.js"
+    let script = "${l.dir}/$id.$stamp.$SOLVER_TAG.js"
     if stamp == 0 || (try std.sys.Fs.write(raw, player)).ok() is .None { return false }
     let done = l.ask(["prepare", raw.clone(), script.clone()]) is .Some(_)
     let _ = (try std.sys.Fs.remove(raw)).ok()

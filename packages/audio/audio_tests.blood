@@ -60,8 +60,25 @@ test "a source that cannot be opened is a network failure until the next load" {
         p.seek_ms(0, 70)
         assert p.wait_done() == .Failed
         assert p.snapshot().failure == .Network && p.snapshot().pos_ms == 70
+        p.set_loudness(false, 600)
         assert p.load("fixtures/tone.wav", "")
         assert p.wait_done() == .Ended
         assert p.snapshot().failure == .None && p.snapshot().pos_ms == 100
+    }
+}
+
+test "unsafe ffmpeg protocols and non-allowlisted remote hosts are rejected" {
+    provide { Native } {
+        let .Some(p) = Player.open(true) else {
+            assert false
+            return
+        }
+        defer Player.close(move p)
+        assert p.load("file:///etc/passwd", "")
+        assert p.wait_done() == .Failed && p.snapshot().failure == .Decode
+        assert p.load("concat:fixtures/tone.wav", "")
+        assert p.wait_done() == .Failed && p.snapshot().failure == .Decode
+        assert p.load("https://evil.test/track.webm", "")
+        assert p.wait_done() == .Failed && p.snapshot().failure == .Decode
     }
 }

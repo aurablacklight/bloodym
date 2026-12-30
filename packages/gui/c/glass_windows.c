@@ -34,7 +34,12 @@ void bym_glass_settle(void) {
     DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark));
 }
 
-void bym_glass_keep_title_bar(void) {}
+void bym_glass_keep_title_bar(void) {
+    DWORD pids[2];
+    if (GetConsoleProcessList(pids, 2) == 1) {
+        FreeConsole();
+    }
+}
 
 int bym_glass_seen(void) {
     HWND hwnd = find_main_window();
