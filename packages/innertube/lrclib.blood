@@ -3,28 +3,30 @@ namespace innertube
 priv const LRCLIB_HOST: str = "https://lrclib.net/api/get"
 priv const LRCLIB_UA: str = "Bloodym/1.0 (https://github.com/aurablacklight/bloodym)"
 
+priv fn parse_lrc_frac(f: str) -> Option<u64> {
+    if f.is_empty() { return .Some(0) }
+    let slice = if f.len() >= 3 { f[0..3] } else { f }
+    let .Some(v) = (try std.num.parse_u64(slice)).ok() else { return .None }
+    if f.len() == 1 { return .Some(v * 100) }
+    if f.len() == 2 { return .Some(v * 10) }
+    .Some(v)
+}
+
+priv fn parse_lrc_secs(raw: str) -> Option<u64> {
+    let parts = raw.split(".")
+    if parts.len() > 2 { return .None }
+    let .Some(secs) = (try std.num.parse_u64(parts[0])).ok() else { return .None }
+    let frac: Option<u64> = if parts.len() == 2 { parse_lrc_frac(parts[1]) } else { .Some(0) }
+    let .Some(ms) = frac else { return .None }
+    .Some(secs * 1000 + ms)
+}
+
 priv fn parse_lrc_stamp(tag: str) -> Option<u64> {
     let parts = tag.split(":")
     if parts.len() != 2 { return .None }
     let .Some(mins) = (try std.num.parse_u64(parts[0])).ok() else { return .None }
-    let sec_parts = parts[1].split(".")
-    if sec_parts.len() > 2 { return .None }
-    let .Some(secs) = (try std.num.parse_u64(sec_parts[0])).ok() else { return .None }
-    let frac_ms: u64 = if sec_parts.len() == 2 {
-        let f = sec_parts[1]
-        if f.len() == 1 {
-            ((try std.num.parse_u64(f)).ok() ?? return .None) * 100
-        } else if f.len() == 2 {
-            ((try std.num.parse_u64(f)).ok() ?? return .None) * 10
-        } else if f.len() >= 3 {
-            (try std.num.parse_u64(f[0..3])).ok() ?? return .None
-        } else {
-            0
-        }
-    } else {
-        0
-    }
-    .Some((mins * 60 + secs) * 1000 + frac_ms)
+    let .Some(ms) = parse_lrc_secs(parts[1]) else { return .None }
+    .Some(mins * 60_000 + ms)
 }
 
 pub fn parse_lrc(raw: str) -> Vec<core.LyricLine> {

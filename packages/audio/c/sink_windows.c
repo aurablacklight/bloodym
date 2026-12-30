@@ -272,70 +272,81 @@ static HRESULT ensure_started(BymSink *s) {
     return hr;
 }
 
+static int32_t sink_is_held(BymSink *s) {
+    AcquireSRWLockShared(&s->mu);
+    int32_t held = s->held;
+    ReleaseSRWLockShared(&s->mu);
+    return held;
+}
+
+static int32_t probe_room(BymSink *s, UINT32 *avail, HRESULT *out_hr) {
+    if (atomic_load(&s->device_changed)) {
+        *out_hr = AUDCLNT_E_DEVICE_INVALIDATED;
+        return -1;
+    }
+    UINT32 pad = 0;
+    HRESULT hr = IAudioClient_GetCurrentPadding(s->client, &pad);
+    if (FAILED(hr)) {
+        *out_hr = hr;
+        return -1;
+    }
+    if (s->buffer_frames <= pad) return 0;
+    *avail = s->buffer_frames - pad;
+    return 1;
+}
+
 static int32_t wait_for_room(BymSink *s, UINT32 *avail, HRESULT *out_hr) {
     HANDLE handles[2] = { s->audio_event, s->wake_event };
     int32_t waits = 0;
     while (!is_stopped(s)) {
-        if (atomic_load(&s->device_changed)) {
-            *out_hr = AUDCLNT_E_DEVICE_INVALIDATED;
-            return -1;
-        }
-        AcquireSRWLockShared(&s->mu);
-        int32_t held = s->held;
-        ReleaseSRWLockShared(&s->mu);
-        if (held) {
+        if (sink_is_held(s)) {
             WaitForSingleObject(s->wake_event, BYM_WAIT_MS);
             continue;
         }
-        UINT32 pad = 0;
-        HRESULT hr = IAudioClient_GetCurrentPadding(s->client, &pad);
-        if (FAILED(hr)) {
-            *out_hr = hr;
-            return -1;
-        }
-        if (s->buffer_frames > pad) {
-            *avail = s->buffer_frames - pad;
-            return 0;
-        }
-        if (++waits > BYM_STALL_WAITS) {
-            *out_hr = S_OK;
-            return -1;
-        }
+        int32_t state = probe_room(s, avail, out_hr);
+        if (state != 0) return state > 0 ? 0 : -1;
+        if (++waits > BYM_STALL_WAITS) break;
         WaitForMultipleObjects(2, handles, FALSE, BYM_WAIT_MS);
     }
     *out_hr = S_OK;
     return -1;
 }
 
+static HRESULT submit_frames(BymSink *s, const uint8_t *src, UINT32 take) {
+    BYTE *dst = NULL;
+    HRESULT hr = IAudioRenderClient_GetBuffer(s->render, take, &dst);
+    if (FAILED(hr)) return hr;
+    memcpy(dst, src, (size_t)take * BYM_FRAME_BYTES);
+    hr = IAudioRenderClient_ReleaseBuffer(s->render, take, 0);
+    if (FAILED(hr)) return hr;
+    AcquireSRWLockExclusive(&s->mu);
+    s->written_frames += (int64_t)take;
+    ReleaseSRWLockExclusive(&s->mu);
+    return ensure_started(s);
+}
+
+static int32_t write_one_chunk(BymSink *s, const uint8_t *src, UINT32 rem, UINT32 *used, HRESULT *out_hr) {
+    UINT32 avail = 0;
+    if (wait_for_room(s, &avail, out_hr) < 0) return -1;
+    UINT32 take = rem < avail ? rem : avail;
+    *out_hr = submit_frames(s, src, take);
+    if (FAILED(*out_hr)) return -1;
+    *used = take;
+    return 0;
+}
+
+static int32_t sink_ready(BymSink *s) {
+    return s && s->client && s->render;
+}
+
 int32_t bym_sink_write(BymSink *s, const float *pcm, int32_t frames, char *err_buf, int32_t err_cap) {
-    if (!s || !s->client || !s->render || frames <= 0) return 0;
+    if (!sink_ready(s) || frames <= 0) return 0;
     const uint8_t *src = (const uint8_t *)pcm;
     UINT32 rem = (UINT32)frames;
     while (rem > 0) {
-        UINT32 avail = 0;
+        UINT32 take = 0;
         HRESULT hr = S_OK;
-        if (wait_for_room(s, &avail, &hr) < 0) {
-            put_hr_err(err_buf, err_cap, hr);
-            return -1;
-        }
-        UINT32 take = rem < avail ? rem : avail;
-        BYTE *dst = NULL;
-        hr = IAudioRenderClient_GetBuffer(s->render, take, &dst);
-        if (FAILED(hr)) {
-            put_hr_err(err_buf, err_cap, hr);
-            return -1;
-        }
-        memcpy(dst, src, (size_t)take * BYM_FRAME_BYTES);
-        hr = IAudioRenderClient_ReleaseBuffer(s->render, take, 0);
-        if (FAILED(hr)) {
-            put_hr_err(err_buf, err_cap, hr);
-            return -1;
-        }
-        AcquireSRWLockExclusive(&s->mu);
-        s->written_frames += (int64_t)take;
-        ReleaseSRWLockExclusive(&s->mu);
-        hr = ensure_started(s);
-        if (FAILED(hr)) {
+        if (write_one_chunk(s, src, rem, &take, &hr) < 0) {
             put_hr_err(err_buf, err_cap, hr);
             return -1;
         }
@@ -345,6 +356,16 @@ int32_t bym_sink_write(BymSink *s, const float *pcm, int32_t frames, char *err_b
     return 0;
 }
 
+static int32_t clock_latency_ms(BymSink *s, int64_t written, int64_t *out_ms) {
+    if (!s->clock || s->clock_freq == 0) return 0;
+    UINT64 pos = 0;
+    if (FAILED(IAudioClock_GetPosition(s->clock, &pos, NULL))) return 0;
+    int64_t written_ms = written * 1000 / s->rate;
+    int64_t played_ms = (int64_t)(pos * 1000 / s->clock_freq);
+    *out_ms = written_ms > played_ms ? written_ms - played_ms : 0;
+    return 1;
+}
+
 int64_t bym_sink_latency_ms(BymSink *s) {
     if (!s || !s->client) return 0;
     AcquireSRWLockShared(&s->mu);
@@ -352,17 +373,15 @@ int64_t bym_sink_latency_ms(BymSink *s) {
     int64_t written = s->written_frames;
     ReleaseSRWLockShared(&s->mu);
     if (!started) return 0;
-    if (s->clock && s->clock_freq > 0) {
-        UINT64 pos = 0;
-        if (SUCCEEDED(IAudioClock_GetPosition(s->clock, &pos, NULL))) {
-            int64_t written_ms = written * 1000 / s->rate;
-            int64_t played_ms = (int64_t)(pos * 1000 / s->clock_freq);
-            return written_ms > played_ms ? written_ms - played_ms : 0;
-        }
-    }
+    int64_t ms = 0;
+    if (clock_latency_ms(s, written, &ms)) return ms;
     UINT32 pad = 0;
-    if (FAILED(IAudioClient_GetCurrentPadding(s->client, &pad))) return 0;
-    return (int64_t)pad * 1000 / s->rate;
+    return FAILED(IAudioClient_GetCurrentPadding(s->client, &pad)) ? 0 : (int64_t)pad * 1000 / s->rate;
+}
+
+static void toggle_client_run(IAudioClient *client, int32_t hold) {
+    if (hold) IAudioClient_Stop(client);
+    else IAudioClient_Start(client);
 }
 
 void bym_sink_hold(BymSink *s, int32_t on) {
@@ -372,15 +391,18 @@ void bym_sink_hold(BymSink *s, int32_t on) {
     int32_t apply = s->held != flag && s->started;
     s->held = flag;
     ReleaseSRWLockExclusive(&s->mu);
-    if (apply) {
-        if (flag) IAudioClient_Stop(s->client);
-        else IAudioClient_Start(s->client);
-    }
-    if (s->wake_event) SetEvent(s->wake_event);
+    if (apply) toggle_client_run(s->client, flag);
+    bym_sink_wake(s);
 }
 
 void bym_sink_wake(BymSink *s) {
     if (s && s->wake_event) SetEvent(s->wake_event);
+}
+
+static int32_t drain_active(BymSink *s) {
+    if (is_stopped(s) || atomic_load(&s->device_changed)) return 0;
+    UINT32 pad = 0;
+    return SUCCEEDED(IAudioClient_GetCurrentPadding(s->client, &pad)) && pad > 0;
 }
 
 void bym_sink_drain(BymSink *s) {
@@ -389,9 +411,7 @@ void bym_sink_drain(BymSink *s) {
     int32_t started = s->started;
     ReleaseSRWLockShared(&s->mu);
     if (!started) return;
-    for (int32_t i = 0; i < BYM_DRAIN_WAITS && !is_stopped(s) && !atomic_load(&s->device_changed); i++) {
-        UINT32 pad = 0;
-        if (FAILED(IAudioClient_GetCurrentPadding(s->client, &pad)) || pad == 0) break;
+    for (int32_t i = 0; i < BYM_DRAIN_WAITS && drain_active(s); i++) {
         WaitForSingleObject(s->wake_event, BYM_DRAIN_STEP_MS);
     }
     IAudioClient_Stop(s->client);
@@ -413,11 +433,10 @@ void bym_sink_flush(BymSink *s) {
     ReleaseSRWLockExclusive(&s->mu);
     if (started) IAudioClient_Stop(s->client);
     IAudioClient_Reset(s->client);
-    if (s->wake_event) SetEvent(s->wake_event);
+    bym_sink_wake(s);
 }
 
-void bym_sink_close(BymSink *s) {
-    if (!s) return;
+static void release_audio_com(BymSink *s) {
     if (s->notify && s->enumerator) {
         IMMDeviceEnumerator_UnregisterEndpointNotificationCallback(s->enumerator, &s->notify->iface);
         IMMNotificationClient_Release(&s->notify->iface);
@@ -425,13 +444,26 @@ void bym_sink_close(BymSink *s) {
     if (s->client) IAudioClient_Stop(s->client);
     if (s->clock) IAudioClock_Release(s->clock);
     if (s->render) IAudioRenderClient_Release(s->render);
+}
+
+static void release_device_com(BymSink *s) {
     if (s->client) IAudioClient_Release(s->client);
     if (s->device) IMMDevice_Release(s->device);
     if (s->enumerator) IMMDeviceEnumerator_Release(s->enumerator);
+}
+
+static void release_sink_handles(BymSink *s) {
     if (s->audio_event) CloseHandle(s->audio_event);
     if (s->wake_event) CloseHandle(s->wake_event);
     if (s->mmcss_task && s->av_revert) s->av_revert(s->mmcss_task);
     if (s->avrt_dll) FreeLibrary(s->avrt_dll);
+}
+
+void bym_sink_close(BymSink *s) {
+    if (!s) return;
+    release_audio_com(s);
+    release_device_com(s);
+    release_sink_handles(s);
     if (s->com_init) CoUninitialize();
     free(s);
 }

@@ -51,15 +51,19 @@ pub fn sized_url(url: str, side: u32) -> str {
     "https://i.ytimg.com/vi/$id/mqdefault.jpg"
 }
 
+priv fn host_is(host: str, domain: str) -> bool {
+    host == domain || host.ends_with(".$domain")
+}
+
 priv fn cover_host_allowed(url: str) -> bool {
     if !url.starts_with("https://") { return false }
     let rest = url[8..url.len()].clone()
     let host = rest.split("/")[0].split("?")[0].split(":")[0].clone()
     if host == "music.youtube.com" { return rest.starts_with("music.youtube.com/image/") }
-    host == "googleusercontent.com" || host.ends_with(".googleusercontent.com")
-        || host == "ggpht.com" || host.ends_with(".ggpht.com")
-        || host == "ytimg.com" || host.ends_with(".ytimg.com")
-        || host == "gstatic.com" || host.ends_with(".gstatic.com")
+    for domain in ["googleusercontent.com", "ggpht.com", "ytimg.com", "gstatic.com"] {
+        if host_is(host, domain) { return true }
+    }
+    false
 }
 
 priv fn fetch_picture(url: str) -> Vec<u8> needs { http.Client } fails { NoPicture } {

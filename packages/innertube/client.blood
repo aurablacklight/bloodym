@@ -437,8 +437,12 @@ fn run_within(cmd: std.sys.Command, budget_ns: u64) -> Option<str> needs { std.s
     .Some(out.stdout.trim())
 }
 
+priv fn is_ascii_alpha(b: u8) -> bool {
+    (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
 priv fn is_video_id_char(b: u8) -> bool {
-    (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
+    is_ascii_alpha(b) || (b >= '0' && b <= '9') || b == '-' || b == '_'
 }
 
 pub fn is_valid_video_id(video_id: str) -> bool {

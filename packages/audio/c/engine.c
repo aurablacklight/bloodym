@@ -324,32 +324,36 @@ static int32_t host_matches(const char *host, size_t len, const char *domain) {
     return len > dlen && host[len - dlen - 1] == '.' && strncmp(host + len - dlen, domain, dlen) == 0;
 }
 
+static int32_t https_host_safe(const char *host, size_t hlen) {
+    return host_matches(host, hlen, "googlevideo.com")
+        || host_matches(host, hlen, "youtube.com")
+        || host_matches(host, hlen, "example.invalid");
+}
+
+static int32_t http_host_safe(const char *host, size_t hlen) {
+    if (hlen != 9) return 0;
+    return strncmp(host, "127.0.0.1", 9) == 0 || strncmp(host, "localhost", 9) == 0;
+}
+
+static int32_t local_path_safe(const char *url) {
+    size_t seg = strcspn(url, "/\\");
+    const char *colon = (const char *)memchr(url, ':', seg);
+    if (!colon) return 1;
+    return colon == url + 1 && isalpha((unsigned char)url[0]) && (url[2] == '\\' || url[2] == '/');
+}
+
+static int32_t scheme_url_safe(const char *url, const char *scheme) {
+    const char *host = scheme + 3;
+    size_t hlen = strcspn(host, "/?#:");
+    if (hlen == 0) return 0;
+    if (strncmp(url, "https://", 8) == 0) return https_host_safe(host, hlen);
+    return strncmp(url, "http://", 7) == 0 && http_host_safe(host, hlen);
+}
+
 static int32_t url_is_safe(const char *url) {
     if (!url || !url[0]) return 0;
     const char *scheme = strstr(url, "://");
-    if (scheme) {
-        const char *host = scheme + 3;
-        const char *end = host;
-        while (*end && *end != '/' && *end != '?' && *end != '#' && *end != ':') end++;
-        size_t hlen = (size_t)(end - host);
-        if (hlen == 0) return 0;
-        if (strncmp(url, "https://", 8) == 0) {
-            return host_matches(host, hlen, "googlevideo.com")
-                || host_matches(host, hlen, "youtube.com")
-                || host_matches(host, hlen, "example.invalid");
-        }
-        if (strncmp(url, "http://", 7) == 0) {
-            return (hlen == 9 && strncmp(host, "127.0.0.1", 9) == 0)
-                || (hlen == 9 && strncmp(host, "localhost", 9) == 0);
-        }
-        return 0;
-    }
-    for (const char *p = url; *p && *p != '/' && *p != '\\'; p++) {
-        if (*p == ':') {
-            return p == url + 1 && isalpha((unsigned char)url[0]) && (url[2] == '\\' || url[2] == '/');
-        }
-    }
-    return 1;
+    return scheme ? scheme_url_safe(url, scheme) : local_path_safe(url);
 }
 
 static int32_t open_input_fmt(DecodeCtx *c, const char *url, const char *ua) {
@@ -421,25 +425,23 @@ static int32_t open_source(DecodeCtx *c, const char *url, const char *ua) {
     return open_decoder(c) < 0 || open_resampler(c) < 0 ? BYM_FAILURE_DECODE : BYM_FAILURE_NONE;
 }
 
-static void apply_gain(BymEngine *e, DecodeCtx *c, float *pcm, int32_t frames, int32_t vol, int32_t muted) {
-    float norm = c && c->norm_gain > 0.0f ? c->norm_gain : 1.0f;
-    float target = (muted || vol <= 0) ? 0.0f : ((float)vol / 100.0f) * norm;
-    if (!e->gain_init) {
-        e->cur_gain = target;
-        e->gain_init = 1;
-    }
-    float diff = target - e->cur_gain;
-    if (fabsf(diff) < 0.0001f) {
-        e->cur_gain = target;
-        if (target <= 0.0f) {
-            memset(pcm, 0, (size_t)frames * 2u * sizeof(float));
-            return;
-        }
-        if (target >= 0.9999f) return;
-        int32_t total = frames * 2;
-        for (int32_t i = 0; i < total; i++) pcm[i] *= target;
+static float gain_target(DecodeCtx *c, int32_t vol, int32_t muted) {
+    if (muted || vol <= 0) return 0.0f;
+    float norm = (c && c->norm_gain > 0.0f) ? c->norm_gain : 1.0f;
+    return ((float)vol / 100.0f) * norm;
+}
+
+static void apply_flat_gain(float *pcm, int32_t frames, float target) {
+    if (target <= 0.0f) {
+        memset(pcm, 0, (size_t)frames * 2u * sizeof(float));
         return;
     }
+    if (target >= 0.9999f) return;
+    int32_t total = frames * 2;
+    for (int32_t i = 0; i < total; i++) pcm[i] *= target;
+}
+
+static void apply_ramp_gain(BymEngine *e, float *pcm, int32_t frames, float target, float diff) {
     int32_t ramp = frames < 480 ? frames : 480;
     float start = e->cur_gain;
     float step = diff / 480.0f;
@@ -453,6 +455,21 @@ static void apply_gain(BymEngine *e, DecodeCtx *c, float *pcm, int32_t frames, i
         pcm[f * 2] *= target;
         pcm[f * 2 + 1] *= target;
     }
+}
+
+static void apply_gain(BymEngine *e, DecodeCtx *c, float *pcm, int32_t frames, int32_t vol, int32_t muted) {
+    float target = gain_target(c, vol, muted);
+    if (!e->gain_init) {
+        e->cur_gain = target;
+        e->gain_init = 1;
+    }
+    float diff = target - e->cur_gain;
+    if (fabsf(diff) < 0.0001f) {
+        e->cur_gain = target;
+        apply_flat_gain(pcm, frames, target);
+        return;
+    }
+    apply_ramp_gain(e, pcm, frames, target, diff);
 }
 
 static int32_t write_pcm(BymEngine *e, DecodeCtx *c, int32_t frames) {
@@ -1052,21 +1069,25 @@ int32_t bym_last_error(BymEngine *e, uint8_t *buf, int32_t cap) {
     return (int32_t)n;
 }
 
-uint64_t bym_rss_kb(void) {
 #ifdef __APPLE__
+uint64_t bym_rss_kb(void) {
     struct mach_task_basic_info info;
     mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
     if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&info, &count) == KERN_SUCCESS) {
         return (uint64_t)(info.resident_size / 1024u);
     }
     return 0;
+}
 #elif defined(_WIN32)
+uint64_t bym_rss_kb(void) {
     PROCESS_MEMORY_COUNTERS pmc;
     if (K32GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
         return (uint64_t)(pmc.WorkingSetSize / 1024u);
     }
     return 0;
+}
 #else
+uint64_t bym_rss_kb(void) {
     FILE *f = fopen("/proc/self/statm", "r");
     if (!f) return 0;
     unsigned long size = 0;
@@ -1074,5 +1095,5 @@ uint64_t bym_rss_kb(void) {
     int ok = fscanf(f, "%lu %lu", &size, &resident);
     fclose(f);
     return ok == 2 ? (uint64_t)resident * 4u : 0;
-#endif
 }
+#endif

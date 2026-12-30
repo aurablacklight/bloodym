@@ -91,9 +91,13 @@ priv fn plain_keys(s: State) -> Vec<(ui.KeyIn, Msg)> {
     ]
 }
 
+priv fn primary_mods() -> ui.Mods {
+    if on_mac() || on_windows() { ui.Mods { cmd: true } } else { ui.Mods { ctrl: true } }
+}
+
 priv fn bind_keys(mut v: ui.View<Msg>, s: State) {
     v.key(.Escape, ui.Mods {}, .Escape)
-    let mods = if on_mac() || on_windows() { ui.Mods { cmd: true } } else { ui.Mods { ctrl: true } }
+    let mods = primary_mods()
     let smods = ui.Mods { cmd: mods.cmd, ctrl: mods.ctrl, shift: true }
     for (key, msg) in chords() { v.key(key, mods, msg.clone()) }
     for (key, msg) in shift_chords() { v.key(key, smods, msg.clone()) }

@@ -38,6 +38,19 @@ pub fn Sealed.opened(s: Sealed, signature: str, pace: str) -> str {
     url
 }
 
+priv fn sealed_from_cipher(f: std.json.Cursor, move info: core.StreamInfo) -> Option<Sealed> {
+    let direct = read_str(f, "url")
+    if direct.starts_with("https://") {
+        return .Some(Sealed { url: direct, signature: "", field: "", pace: "", info })
+    }
+    let cipher = read_str(f, "signatureCipher")
+    let url = value_of(cipher, "url")
+    let signature = value_of(cipher, "s")
+    if !url.starts_with("https://") || signature.is_empty() { return .None }
+    let (_, query) = cut_url(url)
+    .Some(Sealed { url, signature, field: value_of(cipher, "sp"), pace: value_of(query, "n"), info })
+}
+
 priv fn sealed_format(f: std.json.Cursor, expires_s: u64, fallback_loud: Option<i32>) -> Option<Sealed> {
     if !is_premium_format(f) { return .None }
     let mime = read_str(f, "mimeType")
@@ -53,16 +66,7 @@ priv fn sealed_format(f: std.json.Cursor, expires_s: u64, fallback_loud: Option<
         loudness_db_x100: loud ?? 0
         has_loudness: loud is .Some(_)
     }
-    let direct = read_str(f, "url")
-    if direct.starts_with("https://") {
-        return .Some(Sealed { url: direct, signature: "", field: "", pace: "", info })
-    }
-    let cipher = read_str(f, "signatureCipher")
-    let url = value_of(cipher, "url")
-    let signature = value_of(cipher, "s")
-    if !url.starts_with("https://") || signature.is_empty() { return .None }
-    let (_, query) = cut_url(url)
-    .Some(Sealed { url, signature, field: value_of(cipher, "sp"), pace: value_of(query, "n"), info })
+    sealed_from_cipher(f, move info)
 }
 
 pub fn parse_offer(raw: [u8]) -> Offer {

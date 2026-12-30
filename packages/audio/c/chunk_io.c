@@ -75,13 +75,11 @@ static int32_t host_matches_googlevideo(const char *url) {
     const char *p = strstr(url, "://");
     if (!p) return 0;
     p += 3;
-    const char *end = p;
-    while (*end && *end != '/' && *end != '?' && *end != '#' && *end != ':') end++;
-    size_t len = (size_t)(end - p);
+    size_t len = strcspn(p, "/?#:");
     const char *suffix = ".googlevideo.com";
     size_t slen = strlen(suffix);
     if (len == slen - 1 && strncmp(p, suffix + 1, slen - 1) == 0) return 1;
-    return len > slen && strncmp(end - slen, suffix, slen) == 0;
+    return len > slen && strncmp(p + len - slen, suffix, slen) == 0;
 }
 
 int32_t bym_needs_chunk_io(const char *url) {
@@ -376,18 +374,18 @@ static int64_t seek_cb(void *opaque, int64_t off, int whence) {
     return next;
 }
 
+static int64_t parse_positive_i64(const char *s) {
+    errno = 0;
+    char *end = NULL;
+    long long val = strtoll(s, &end, 10);
+    if (errno != 0 || end == s || val <= 0) return 0;
+    return (int64_t)val;
+}
+
 static int64_t parse_clen(const char *url) {
-    const char *q = strchr(url, '?');
-    if (!q) return 0;
-    const char *p = q;
+    const char *p = strchr(url, '?');
     while (p && *p) {
-        if ((p[0] == '?' || p[0] == '&') && strncmp(p + 1, "clen=", 5) == 0) {
-            errno = 0;
-            char *end = NULL;
-            long long val = strtoll(p + 6, &end, 10);
-            if (errno != 0 || end == p + 6 || val <= 0) return 0;
-            return (int64_t)val;
-        }
+        if (strncmp(p + 1, "clen=", 5) == 0) return parse_positive_i64(p + 6);
         p = strchr(p + 1, '&');
     }
     return 0;
