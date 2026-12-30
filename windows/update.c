@@ -79,7 +79,8 @@ static int read_my_version(char *buf, size_t cap) {
     return got > 0;
 }
 
-static char *fetch_feed(void) {
+static char *fetch_feed(int *not_found) {
+    if (not_found) *not_found = 0;
     HINTERNET ses = WinHttpOpen(L"Bloodym", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!ses) return NULL;
     WinHttpSetTimeouts(ses, 15000, 15000, 15000, 30000);
@@ -96,37 +97,40 @@ static char *fetch_feed(void) {
         if (WinHttpAddRequestHeaders(req, L"Accept: application/vnd.github+json\r\n", (DWORD)-1, WINHTTP_ADDREQ_FLAG_ADD)
             && WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0)
             && WinHttpReceiveResponse(req, NULL)
-            && WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_sz, WINHTTP_NO_HEADER_INDEX)
-            && status == 200) {
-            size_t cap = 65536;
-            size_t len = 0;
-            body = (char *)malloc(cap);
-            DWORD avail = 0;
-            while (body && WinHttpQueryDataAvailable(req, &avail) && avail > 0) {
-                if (len + avail + 1 > 2 * 1024 * 1024) {
-                    free(body);
-                    body = NULL;
-                    break;
-                }
-                if (len + avail + 1 > cap) {
-                    cap = (len + avail + 1) * 2;
-                    char *grown = (char *)realloc(body, cap);
-                    if (!grown) {
+            && WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_sz, WINHTTP_NO_HEADER_INDEX)) {
+            if (status == 404) {
+                if (not_found) *not_found = 1;
+            } else if (status == 200) {
+                size_t cap = 65536;
+                size_t len = 0;
+                body = (char *)malloc(cap);
+                DWORD avail = 0;
+                while (body && WinHttpQueryDataAvailable(req, &avail) && avail > 0) {
+                    if (len + avail + 1 > 2 * 1024 * 1024) {
                         free(body);
                         body = NULL;
                         break;
                     }
-                    body = grown;
+                    if (len + avail + 1 > cap) {
+                        cap = (len + avail + 1) * 2;
+                        char *grown = (char *)realloc(body, cap);
+                        if (!grown) {
+                            free(body);
+                            body = NULL;
+                            break;
+                        }
+                        body = grown;
+                    }
+                    DWORD got = 0;
+                    if (!WinHttpReadData(req, body + len, avail, &got)) {
+                        free(body);
+                        body = NULL;
+                        break;
+                    }
+                    len += got;
                 }
-                DWORD got = 0;
-                if (!WinHttpReadData(req, body + len, avail, &got)) {
-                    free(body);
-                    body = NULL;
-                    break;
-                }
-                len += got;
+                if (body) body[len] = '\0';
             }
-            if (body) body[len] = '\0';
         }
         WinHttpCloseHandle(req);
     }
@@ -154,8 +158,13 @@ static int extract_json_str(const char *json, const char *key, char *out, size_t
 static int do_check(void) {
     char mine[64] = {0};
     if (!read_my_version(mine, sizeof(mine))) return 1;
-    char *body = fetch_feed();
-    if (!body) return 1;
+    int not_found = 0;
+    char *body = fetch_feed(&not_found);
+    if (!body) {
+        if (!not_found) return 1;
+        puts("none");
+        return fflush(stdout) == 0 ? 0 : 1;
+    }
     char tag[64] = {0};
     int ok = extract_json_str(body, "tag_name", tag, sizeof(tag));
     int has_asset = strstr(body, "\"" BLOODYM_WIN_ASSET "\"") != NULL;

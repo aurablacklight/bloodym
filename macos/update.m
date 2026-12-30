@@ -7,10 +7,10 @@
 #include <unistd.h>
 
 #ifndef BLOODYM_FEED
-#define BLOODYM_FEED "https://api.github.com/repos/gusquadri/bloodym/releases/latest"
+#define BLOODYM_FEED "https://api.github.com/repos/aurablacklight/bloodym/releases/latest"
 #endif
 
-static NSString *const kPage = @"https://github.com/gusquadri/bloodym/releases/latest";
+static NSString *const kPage = @"https://github.com/aurablacklight/bloodym/releases/latest";
 static NSString *const kImage = @"Bloodym.dmg";
 static NSString *const kApp = @"Bloodym.app";
 static NSString *const kReopen = @"n=0; while /bin/kill -0 \"$0\" 2>/dev/null && [ $n -lt 300 ]; do n=$((n+1)); /bin/sleep 0.1; done; exec /usr/bin/open \"$1\"";
