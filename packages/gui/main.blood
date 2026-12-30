@@ -1,8 +1,9 @@
 namespace gui
 
 priv fn exe_dir() -> str needs { std.sys.Process } {
-    let exe = (try std.sys.Process.self_path()).ok() ?? "bloodym-gui"
-    std.path.parent(exe) ?? "."
+    let exe = ((try std.sys.Process.self_path()).ok() ?? "bloodym-gui").replace("\\", "/")
+    let dir = std.path.parent(exe) ?? "."
+    if dir.is_empty() { "." } else { dir }
 }
 
 priv fn font_dir() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
