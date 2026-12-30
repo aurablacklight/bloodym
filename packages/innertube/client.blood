@@ -418,13 +418,25 @@ fn run_within(cmd: std.sys.Command, budget_ns: u64) -> Option<str> needs { std.s
     .Some(out.stdout.trim())
 }
 
+priv fn is_video_id_char(b: u8) -> bool {
+    (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
+}
+
+pub fn is_valid_video_id(video_id: str) -> bool {
+    if video_id.is_empty() || video_id.len() > 64 { return false }
+    for i in 0..video_id.len() { if !is_video_id_char(video_id.byte(i)) { return false } }
+    true
+}
+
 pub fn resolve_ytdlp(video_id: str) -> Option<core.StreamInfo> needs { std.sys.Process } {
+    if !is_valid_video_id(video_id) { return .None }
     let url = "https://music.youtube.com/watch?v=$video_id"
     let cmd = std.sys.command("yt-dlp")
-    cmd.args = ["-f", "bestaudio", "-g", "--no-playlist", url]
+    cmd.args = ["--ignore-config", "--no-exec", "-f", "bestaudio", "-g", "--no-playlist", "--", url]
     let .Some(found) = run_within(cmd, FALLBACK_BUDGET_NS) else { return .None }
-    if !found.starts_with("http") { return .None }
-    .Some(core.StreamInfo { url: found.lines()[0].trim(), user_agent: WEB_UA, mime: "audio/yt-dlp", bitrate: 0, duration_ms: 0, expires_at_s: 21540, from_fallback: true })
+    let line = found.lines()[0].trim()
+    if !line.starts_with("https://") { return .None }
+    .Some(core.StreamInfo { url: line, user_agent: WEB_UA, mime: "audio/yt-dlp", bitrate: 0, duration_ms: 0, expires_at_s: 21540, from_fallback: true })
 }
 
 priv fn resolve_as_guest(mut guest: str, video_id: str) -> core.StreamInfo needs { http.Client, SixLine } fails { Error } {
@@ -453,6 +465,7 @@ pub fn resolve_stream(mut guest: str, video_id: str) -> core.StreamInfo needs { 
     match try resolve_native(mut guest, video_id) {
         .Ok(info) => info.clone()
         .Err(.Cancelled) => fail Error.Cancelled
+        .Err(.Refused) => fail Error.Refused
         .Err(e) => {
             let .Some(info) = resolve_ytdlp(video_id) else { fail e.clone() }
             info

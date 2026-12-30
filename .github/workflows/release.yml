@@ -70,6 +70,7 @@ jobs:
 
   linux:
     needs: mac
+    environment: release
     strategy:
       matrix:
         machine: [ubuntu-24.04, ubuntu-24.04-arm]
@@ -91,5 +92,34 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          cd out
+          for f in Bloodym-*.deb; do shasum -a 256 "$f" > "$f.sha256"; done
           [ "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true ]
-          gh release upload "$GITHUB_REF_NAME" out/Bloodym-*.deb --clobber
+          gh release upload "$GITHUB_REF_NAME" Bloodym-*.deb Bloodym-*.deb.sha256 --clobber
+
+  windows:
+    needs: mac
+    environment: release
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Blood
+        shell: pwsh
+        run: |
+          $tmp = Join-Path $env:RUNNER_TEMP "blood-install"
+          New-Item -ItemType Directory -Force $tmp | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/raw/v$env:BLOOD_VERSION/tools/install/install.ps1" -OutFile (Join-Path $tmp "install.ps1")
+          pwsh -NoProfile -File (Join-Path $tmp "install.ps1") -Version $env:BLOOD_VERSION -NoPathUpdate
+          "$env:LOCALAPPDATA\Programs\Blood\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+      - run: blood pkg fetch
+      - name: Package Windows release
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/package-windows.ps1 -Version ($env:GITHUB_REF_NAME -replace '^v','')
+      - name: Add it to the draft
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ((gh release view "$env:GITHUB_REF_NAME" --json isDraft --jq .isDraft) -ne "true") { exit 1 }
+          gh release upload "$env:GITHUB_REF_NAME" out/Bloodym-windows-x64.zip out/Bloodym-windows-x64.zip.sha256 --clobber

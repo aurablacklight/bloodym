@@ -7,7 +7,11 @@
 #include <libavutil/error.h>
 #include <libavutil/mem.h>
 #include <limits.h>
+#ifdef _WIN32
+#include "win_pthread.h"
+#else
 #include <pthread.h>
+#endif
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -67,8 +71,23 @@ typedef struct {
     int32_t failures;
 } Fetch;
 
+static int32_t host_matches_googlevideo(const char *url) {
+    const char *p = strstr(url, "://");
+    if (!p) return 0;
+    p += 3;
+    const char *end = p;
+    while (*end && *end != '/' && *end != '?' && *end != '#' && *end != ':') end++;
+    size_t len = (size_t)(end - p);
+    const char *suffix = ".googlevideo.com";
+    size_t slen = strlen(suffix);
+    if (len == slen - 1 && strncmp(p, suffix + 1, slen - 1) == 0) return 1;
+    return len > slen && strncmp(end - slen, suffix, slen) == 0;
+}
+
 int32_t bym_needs_chunk_io(const char *url) {
-    return (url && strstr(url, "googlevideo.com") != NULL) ? 1 : 0;
+    if (!url) return 0;
+    if (strncmp(url, "https://", 8) != 0 && strncmp(url, "http://", 7) != 0) return 0;
+    return host_matches_googlevideo(url);
 }
 
 static int64_t min64(int64_t a, int64_t b) {
@@ -94,6 +113,12 @@ static AVDictionary *chunk_opts(BymChunkIo *r, int64_t pos, int64_t end) {
 #endif
     av_dict_set(&opts, "icy", "0", 0);
     av_dict_set_int(&opts, "rw_timeout", BYM_SILENCE_US, 0);
+    if (strncmp(r->url, "https://", 8) == 0) {
+        av_dict_set(&opts, "tls_verify", "1", 0);
+        av_dict_set(&opts, "protocol_whitelist", "https,tls,tcp", 0);
+    } else if (strncmp(r->url, "http://", 7) == 0) {
+        av_dict_set(&opts, "protocol_whitelist", "http,tcp", 0);
+    }
     if (r->ua[0]) av_dict_set(&opts, "user_agent", r->ua, 0);
     return opts;
 }
@@ -141,6 +166,7 @@ static int read_seg(Fetch *f, uint8_t *piece) {
 }
 
 static void ring_put(BymChunkIo *r, const uint8_t *src, int32_t n) {
+    if (n <= 0 || n > r->cap) return;
     int32_t at = (int32_t)(r->write_pos % r->cap);
     int32_t first = (int32_t)min64(n, r->cap - at);
     memcpy(r->ring + at, src, (size_t)first);
@@ -150,6 +176,7 @@ static void ring_put(BymChunkIo *r, const uint8_t *src, int32_t n) {
 }
 
 static void ring_take(BymChunkIo *r, uint8_t *dst, int32_t n) {
+    if (n <= 0 || n > r->cap) return;
     int32_t at = (int32_t)(r->read_pos % r->cap);
     int32_t first = (int32_t)min64(n, r->cap - at);
     memcpy(dst, r->ring + at, (size_t)first);
@@ -168,11 +195,15 @@ static void keep_piece(Fetch *f, const uint8_t *piece, int32_t n) {
     BymChunkIo *r = f->io;
     pthread_mutex_lock(&r->mu);
     if (!is_stale(f)) {
-        cache_head(r, r->write_pos, piece, n);
-        ring_put(r, piece, n);
-        f->pos += n;
-        f->failures = 0;
-        pthread_cond_broadcast(&r->cv);
+        if (r->write_pos - r->read_pos + n > r->cap) {
+            atomic_fetch_add(&r->epoch, 1);
+        } else {
+            cache_head(r, r->write_pos, piece, n);
+            ring_put(r, piece, n);
+            f->pos += n;
+            f->failures = 0;
+            pthread_cond_broadcast(&r->cv);
+        }
     }
     pthread_mutex_unlock(&r->mu);
 }
@@ -346,9 +377,20 @@ static int64_t seek_cb(void *opaque, int64_t off, int whence) {
 }
 
 static int64_t parse_clen(const char *url) {
-    const char *p = strstr(url, "clen=");
-    if (!p) return 0;
-    return strtoll(p + 5, NULL, 10);
+    const char *q = strchr(url, '?');
+    if (!q) return 0;
+    const char *p = q;
+    while (p && *p) {
+        if ((p[0] == '?' || p[0] == '&') && strncmp(p + 1, "clen=", 5) == 0) {
+            errno = 0;
+            char *end = NULL;
+            long long val = strtoll(p + 6, &end, 10);
+            if (errno != 0 || end == p + 6 || val <= 0) return 0;
+            return (int64_t)val;
+        }
+        p = strchr(p + 1, '&');
+    }
+    return 0;
 }
 
 static BymChunkIo *alloc_chunk_io(const char *url, const char *ua, AVIOInterruptCB stop) {

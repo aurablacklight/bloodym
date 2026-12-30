@@ -49,3 +49,24 @@ jobs:
           ln -sfn "$PWD"/out/ffmpeg/lib/lib* /opt/homebrew/lib/
       - run: scripts/test-macos
       - run: blood test
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Blood
+        shell: pwsh
+        run: |
+          $tmp = Join-Path $env:RUNNER_TEMP "blood-install"
+          New-Item -ItemType Directory -Force $tmp | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/raw/v$env:BLOOD_VERSION/tools/install/install.ps1" -OutFile (Join-Path $tmp "install.ps1")
+          pwsh -NoProfile -File (Join-Path $tmp "install.ps1") -Version $env:BLOOD_VERSION -NoPathUpdate
+          "$env:LOCALAPPDATA\Programs\Blood\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+      - run: blood pkg fetch
+      - name: Build Windows binaries and run offline replay
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File scripts/build-windows.ps1
+          .\out\bloodym.exe --replay fixtures
+          .\out\bloodym-gui.exe --shot out/shots

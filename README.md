@@ -1,6 +1,6 @@
 # Bloodym
 
-**YouTube Music without the browser.** A fast native player for Mac and Linux, with a desktop window, a terminal interface and its own audio engine.
+**YouTube Music without the browser.** A fast native player for Mac, Linux and Windows, with a desktop window, a terminal interface and its own audio engine.
 
 [![Watch the Bloodym launch video](docs/images/video.jpg)](https://github.com/gusquadri/bloodym/releases/download/v1.0.0/bloodym-launch.mp4)
 
@@ -47,7 +47,7 @@ Bloodym does not hand playback to a browser or a media player. Its engine is und
 - **Never waits for the network to obey.** Pause, skip and seek interrupt whatever it is doing.
 - **Keeps honest time.** The clock subtracts the delay of your sound device, so lyrics match what you hear.
 
-It plays straight to AudioToolbox on the Mac and PulseAudio or PipeWire on Linux. The tests break streams, stall servers and take sound devices away on purpose.
+It plays straight to AudioToolbox on the Mac, PulseAudio or PipeWire on Linux, and WASAPI on Windows. The tests break streams, stall servers and take sound devices away on purpose.
 
 ## Install
 
@@ -99,6 +99,17 @@ install -m 755 linux/bloodym-signin linux/bloodym-unlock out/
 ```
 
 The package names are for Ubuntu and Debian. The session is kept in your keyring. Without `bloodym-signin` the app opens as a guest.
+
+### Windows
+
+Install [Blood](https://blood-lang.org) `0.0.25`, Visual Studio 2022 C++ Build Tools (with Windows 10/11 SDK), LLVM (`clang` / `lld-link`), and optionally .NET 8 SDK for the WebView2 sign-in helper, then:
+
+```powershell
+pwsh -NoProfile -File scripts/build-windows.ps1
+.\out\bloodym-gui.exe
+```
+
+`scripts/build-windows.ps1` fetches the LGPL FFmpeg 9.1 shared libraries and QuickJS-NG (`v0.19.0`, SHA-256 verified), builds `out/bloodym-gui.exe` (D3D12 + DirectWrite + WASAPI + Windows SMTC + DPAPI session storage), `out/bloodym.exe` (Win32 Console TUI), `out/bloodym-unlock.exe` (isolated non-JIT QuickJS-NG Premium unlocker), `out/bloodym-update.exe`, and `out/bloodym-signin.exe` (ephemeral WebView2 sign-in). Run `scripts/package-windows.ps1` to produce a portable `out/Bloodym-windows-x64.zip` and its SHA-256 checksum.
 
 If [yt-dlp](https://github.com/yt-dlp/yt-dlp) is installed, Bloodym falls back to it for songs it cannot open itself.
 

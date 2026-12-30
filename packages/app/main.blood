@@ -4,8 +4,12 @@ priv fn config_dir() -> str needs { std.sys.Env } {
     if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(xdg) && !xdg.is_empty() {
         return "$xdg/bloodym"
     }
-    let home = std.sys.Env.var("HOME") ?? "/tmp"
-    "$home/.config/bloodym"
+    if std.os.target() == .Windows {
+        if std.sys.Env.var("APPDATA") is .Some(app) && !app.is_empty() { return "$app/bloodym" }
+        return ""
+    }
+    if std.sys.Env.var("HOME") is .Some(home) && !home.is_empty() { return "$home/.config/bloodym" }
+    ""
 }
 
 priv fn run_cli_search(query: str) -> u8 needs { http.Client, std.sys.Stdio } {

@@ -229,7 +229,7 @@ priv fn window_loop(mut s: State, l: Lines, launch: Launch) -> u8 needs { ui.Win
                 let size = ui.app.Size.new(1280.0, 820.0)
                 sh.window_with(ui.app.MAIN, "Bloodym", ui.app.WindowSpec { kind: .Standard { initial_size: size, min: .Some(ui.app.Size.new(560.0, 480.0)) }, capacity: 1024 })
                 sh.on_change { i => .Resized { w: i.w, h: i.h, scale: i.scale } }
-                sh.fd(l.wake.read, .Pump)
+                if on_windows() { sh.every("pump", std.time.millis(25), .Pump) } else { sh.fd(l.wake.read, .Pump) }
             },
             { _id, s, mut v => draw(mut v, look, s) },
             { mut s, move m, mut c => l.turn(mut s, move m, mut c, launch.save) },
@@ -240,7 +240,7 @@ priv fn window_loop(mut s: State, l: Lines, launch: Launch) -> u8 needs { ui.Win
     if dressed { 0 } else { 2 }
 }
 
-priv fn run_lanes(mut s: State, l: Lines, launch: Launch) -> u8 needs { ui.WindowHost, std.sys.Host, std.sys.ProcSys, std.os.Libc, http.Client, audio.Native, innertube.JscUnlock, innertube.SixLine, Glass, NowCenter, std.tasks.Tasks } {
+priv fn run_lanes(mut s: State, l: Lines, launch: Launch) -> u8 needs { ui.WindowHost, std.sys.Host, std.sys.ProcSys, std.os.Libc, http.Client, audio.Native, innertube.JscUnlock, innertube.SixLine, Glass, NowCenter, Cred, std.tasks.Tasks } {
     let status: u8 = 0
     provide { FromWindow(l.wake) } {
         scope {
@@ -273,7 +273,7 @@ priv fn run_lanes(mut s: State, l: Lines, launch: Launch) -> u8 needs { ui.Windo
     status
 }
 
-pub fn run_window(move s: State, launch: Launch) -> u8 needs { ui.WindowHost, std.sys.Host, std.sys.ProcSys, std.os.Libc, http.Client, audio.Native, innertube.JscUnlock, innertube.SixLine, Glass, NowCenter, std.tasks.Tasks } {
+pub fn run_window(move s: State, launch: Launch) -> u8 needs { ui.WindowHost, std.sys.Host, std.sys.ProcSys, std.os.Libc, http.Client, audio.Native, innertube.JscUnlock, innertube.SixLine, Glass, NowCenter, Cred, std.tasks.Tasks } {
     Glass.keep_title_bar()
     let l = Lines.open()
     defer l.release()

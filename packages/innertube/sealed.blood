@@ -39,7 +39,7 @@ priv fn sealed_format(f: std.json.Cursor, expires_s: u64) -> Option<Sealed> {
     let cipher = read_str(f, "signatureCipher")
     let url = value_of(cipher, "url")
     let signature = value_of(cipher, "s")
-    if url.is_empty() || signature.is_empty() { return .None }
+    if !url.starts_with("https://") || signature.is_empty() { return .None }
     let (_, query) = cut_url(url)
     let duration_ms = (try std.num.parse_u64(read_str(f, "approxDurationMs"))).ok() ?? 0
     let info = core.StreamInfo { user_agent: WEB_UA, mime: read_str(f, "mimeType"), bitrate: read_u64(f, "bitrate"), duration_ms, expires_at_s: expires_s }

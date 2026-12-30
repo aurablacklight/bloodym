@@ -420,7 +420,7 @@ priv fn parse_audio_format(f: std.json.Cursor, ua: str, expires_s: u64) -> Optio
     let url = read_str(f, "url")
     let mime = read_str(f, "mimeType")
     let bitrate = read_u64(f, "bitrate")
-    if url.is_empty() || !mime.starts_with("audio/") { return .None }
+    if !url.starts_with("https://") || !mime.starts_with("audio/") { return .None }
     let sc = std.num.max(score_format(mime, bitrate), 1)
     let dur_ms = read_u64(f, "approxDurationMs")
     .Some((sc, core.StreamInfo { url, user_agent: ua.clone(), mime, bitrate, duration_ms: dur_ms, expires_at_s: expires_s }))

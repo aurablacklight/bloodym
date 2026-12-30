@@ -25,11 +25,11 @@ priv fn knock(url: str) -> Option<http.ClientResponse> needs { http.Client } {
 priv fn reach(url: str) -> Reach needs { http.Client } {
     let at = url.clone()
     for _ in 0..MOST_HOPS {
-        if stream_size(at) < 2 { return .Refused }
+        if !at.starts_with("https://") || stream_size(at) < 2 { return .Refused }
         let .Some(resp) = knock(at) else { return .Lost }
         if resp.status == 206 { return .Served { url: at } }
         let next = resp.header("Location") ?? ""
-        if next.is_empty() { return if resp.status >= 500 { .Lost } else { .Refused } }
+        if !next.starts_with("https://") { return if next.is_empty() && resp.status >= 500 { .Lost } else { .Refused } }
         at = next.clone()
     }
     .Lost

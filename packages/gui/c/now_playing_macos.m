@@ -157,7 +157,7 @@ static NSImage *image_of(const uint8_t *rgba, uint32_t side) {
 void bym_now_art(const uint8_t *rgba, size_t len, uint32_t side) {
     @autoreleasepool {
         artwork = nil;
-        if (!side || len != (size_t)side * side * 4) return;
+        if (!side || side > 4096 || len != (size_t)side * side * 4) return;
         NSImage *image = image_of(rgba, side);
         if (!image) return;
         artwork = [[MPMediaItemArtwork alloc] initWithBoundsSize:image.size

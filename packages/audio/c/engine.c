@@ -13,7 +13,12 @@
 #include <libavutil/channel_layout.h>
 #include <libavutil/opt.h>
 #include <libswresample/swresample.h>
+#ifdef _WIN32
+#include "win_pthread.h"
+#include <psapi.h>
+#else
 #include <pthread.h>
+#endif
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -263,12 +268,20 @@ static AVDictionary *build_probe_opts(void) {
 
 static AVDictionary *build_open_opts(const char *url, const char *ua) {
     AVDictionary *opts = build_probe_opts();
-    if (strncmp(url, "http://", 7) == 0 || strncmp(url, "https://", 8) == 0) {
+    int is_https = strncmp(url, "https://", 8) == 0;
+    int is_http = strncmp(url, "http://", 7) == 0;
+    if (is_https || is_http) {
         av_dict_set(&opts, "icy", "0", 0);
         av_dict_set(&opts, "reconnect", "1", 0);
         av_dict_set(&opts, "reconnect_streamed", "1", 0);
         av_dict_set(&opts, "reconnect_delay_max", "2", 0);
         av_dict_set(&opts, "rw_timeout", BYM_SILENCE_US, 0);
+        if (is_https) {
+            av_dict_set(&opts, "tls_verify", "1", 0);
+            av_dict_set(&opts, "protocol_whitelist", "https,tls,tcp", 0);
+        } else {
+            av_dict_set(&opts, "protocol_whitelist", "http,tcp", 0);
+        }
         if (ua && ua[0]) av_dict_set(&opts, "user_agent", ua, 0);
     }
     return opts;
@@ -667,6 +680,8 @@ static int32_t take_job(BymEngine *e, char *url, char *ua) {
 static void raise_priority(void) {
 #ifdef __APPLE__
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#elif defined(_WIN32)
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
 #endif
 }
 
@@ -951,6 +966,12 @@ uint64_t bym_rss_kb(void) {
     mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
     if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&info, &count) == KERN_SUCCESS) {
         return (uint64_t)(info.resident_size / 1024u);
+    }
+    return 0;
+#elif defined(_WIN32)
+    PROCESS_MEMORY_COUNTERS pmc;
+    if (K32GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
+        return (uint64_t)(pmc.WorkingSetSize / 1024u);
     }
     return 0;
 #else

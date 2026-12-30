@@ -1,0 +1,14 @@
+namespace gui
+
+pub shareable extern service Cred {
+    fn load(@ptr mut buf: [u8], cap: i32) -> i32 = "bym_cred_load"
+    fn clear() -> i32 = "bym_cred_clear"
+}
+
+pub fn load_local_session() -> Option<str> needs { Cred } {
+    let buf: [u8; 32768] = [0; 32768]
+    let n = Cred.load(mut buf, 32768)
+    if n <= 0 { .None } else { .Some(std.text.from_utf8_lossy(buf[0..n.to_u64()]).trim()) }
+}
+
+pub fn clear_local_session() -> bool needs { Cred } { Cred.clear() != 0 }

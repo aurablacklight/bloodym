@@ -50,10 +50,18 @@ priv fn Lock.names(l: Lock) -> Vec<str> needs { std.sys.Fs } {
     [e.name.clone() for e in found]
 }
 
+priv fn is_cache_name(name: str) -> bool {
+    if !name.ends_with(".js") { return false }
+    let body = name[0..name.len() - 3].clone()
+    let parts = body.split(".")
+    if parts.len() != 2 || parts[0].is_empty() || parts[1].is_empty() { return false }
+    leading(parts[0], is_hex).len() == parts[0].len() && leading(parts[1], is_digit).len() == parts[1].len()
+}
+
 priv fn Lock.recall(mut l: Lock) -> bool needs { std.sys.Fs } {
     l.script = ""
     for name in l.names() {
-        if !name.ends_with(".js") { continue }
+        if !is_cache_name(name) { continue }
         l.stamp = (try std.num.parse_u64(leading(after(name, "."), is_digit))).ok() ?? 0
         l.script = "${l.dir}/$name"
     }
