@@ -70,13 +70,79 @@ $env:LIB = @(
     (Join-Path $envInfo.Sdk "Lib\$($envInfo.Ver)\um\x64")
 ) -join ";"
 
+function Set-ExeIcon {
+    param([string]$ExePath, [string]$IcoPath)
+    if (-not (Test-Path $IcoPath)) { throw "Icon not found: $IcoPath" }
+    if (-not ("BymResUpdater" -as [type])) {
+        Add-Type -TypeDefinition @"
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+
+public static class BymResUpdater {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr BeginUpdateResourceW(string fileName, bool deleteExisting);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool UpdateResourceW(IntPtr hUpdate, IntPtr lpType, IntPtr lpName, ushort wLanguage, byte[] lpData, uint cbData);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool EndUpdateResourceW(IntPtr hUpdate, bool fDiscard);
+
+    public static void EmbedIcon(string exePath, string icoPath) {
+        byte[] ico = File.ReadAllBytes(icoPath);
+        if (ico.Length < 6) throw new InvalidOperationException("Invalid ICO header");
+        ushort count = BitConverter.ToUInt16(ico, 4);
+        if (count == 0 || ico.Length < 6 + count * 16) throw new InvalidOperationException("Invalid ICO directory");
+
+        IntPtr h = BeginUpdateResourceW(exePath, false);
+        if (h == IntPtr.Zero) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        bool ok = false;
+        try {
+            byte[] grp = new byte[6 + count * 14];
+            Buffer.BlockCopy(ico, 0, grp, 0, 6);
+            for (ushort i = 0; i < count; i++) {
+                int srcOff = 6 + i * 16;
+                int dstOff = 6 + i * 14;
+                Buffer.BlockCopy(ico, srcOff, grp, dstOff, 12);
+                ushort resId = (ushort)(i + 1);
+                grp[dstOff + 12] = (byte)(resId & 0xFF);
+                grp[dstOff + 13] = (byte)((resId >> 8) & 0xFF);
+
+                uint imgSize = BitConverter.ToUInt32(ico, srcOff + 8);
+                uint imgOff = BitConverter.ToUInt32(ico, srcOff + 12);
+                byte[] img = new byte[imgSize];
+                Buffer.BlockCopy(ico, (int)imgOff, img, 0, (int)imgSize);
+                if (!UpdateResourceW(h, (IntPtr)3, (IntPtr)resId, 0, img, imgSize)) {
+                    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+                }
+            }
+            if (!UpdateResourceW(h, (IntPtr)14, (IntPtr)1, 0, grp, (uint)grp.Length)) {
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            }
+            ok = true;
+        } finally {
+            if (!EndUpdateResourceW(h, !ok) && ok) {
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            }
+        }
+    }
+}
+"@
+    }
+    [BymResUpdater]::EmbedIcon((Resolve-Path $ExePath).Path, (Resolve-Path $IcoPath).Path)
+}
+
 Push-Location $Root
 try {
     New-Item -ItemType Directory -Force $Out | Out-Null
+    $Ico = Join-Path $Root "windows\bloodym.ico"
     blood build bloodym.main --opt 3 -o out/bloodym.exe
     if ($LASTEXITCODE -ne 0) { throw "blood build bloodym.main failed" }
+    Set-ExeIcon -ExePath (Join-Path $Out "bloodym.exe") -IcoPath $Ico
     blood build gui.main --opt 3 -o out/bloodym-gui.exe
     if ($LASTEXITCODE -ne 0) { throw "blood build gui.main failed" }
+    Set-ExeIcon -ExePath (Join-Path $Out "bloodym-gui.exe") -IcoPath $Ico
 
     clang -O2 -D_CRT_SECURE_NO_WARNINGS -Iout/quickjs windows/unlock.c out/quickjs/quickjs-amalgam.c -o out/bloodym-unlock.exe
     if ($LASTEXITCODE -ne 0) { throw "clang windows/unlock.c failed" }

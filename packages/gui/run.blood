@@ -205,7 +205,8 @@ priv fn paint_window(mut w: ui.Window, l: Lines, mut look: Covers, scale: f32, d
     changed
 }
 
-priv fn sync_window(mut r: ui.app.Runner<ui.app.Main, Msg>, l: Lines, mut look: Covers, s: State, mut dressed: bool) needs { ui.WindowHost } {
+priv fn sync_window(mut r: ui.app.Runner<ui.app.Main, Msg>, l: Lines, mut look: Covers, s: State, mut dressed: bool) needs { ui.WindowHost, Glass } {
+    if !dressed { Glass.settle() }
     let changed = false
     let _ = r.with_window(ui.app.MAIN) { mut w =>
         changed = paint_window(mut w, l, mut look, s.scale, dressed)
