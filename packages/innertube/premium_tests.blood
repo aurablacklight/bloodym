@@ -38,12 +38,14 @@ priv fn answer_player_pages() needs { http.ClientStubCtrl } {
 
 test "the two premium formats tell a premium account from a free one" {
     let premium = offer_in(full_answer("locked"))
-    assert premium.plan == .Premium
+    assert premium.plan == .Premium && !premium.signed_out
     assert premium.best is .Some(best) && best.info.bitrate == 268_000 && best.info.mime.contains("opus")
     let free = offer_in(answer_of(1, format_of(251, "webm; codecs=opus", 134_000, "locked")))
-    assert free.plan == .Free && free.best is .None
-    assert offer_in(answer_of(0, format_of(251, "webm; codecs=opus", 134_000, "locked"))).plan == .Unknown
-    assert offer_in("{\"playabilityStatus\":{\"status\":\"UNPLAYABLE\"}}").plan == .Unknown
+    assert free.plan == .Free && free.best is .None && !free.signed_out
+    let expired = offer_in(answer_of(0, format_of(251, "webm; codecs=opus", 134_000, "locked")))
+    assert expired.plan == .Unknown && expired.signed_out
+    let unplayable = offer_in("{\"playabilityStatus\":{\"status\":\"UNPLAYABLE\"}}")
+    assert unplayable.plan == .Unknown && !unplayable.signed_out
 }
 
 test "an opened address carries the signature and the new pace" {
@@ -164,6 +166,22 @@ test "a direct unsealed premium format plays without needing the js solver" {
             let desk = Desk { plan: .Premium, account: Account.from_cookie("SAPISID=k") }
             let info = desk.resolve("v1")?
             assert info.bitrate == 256_000 && info.url == "https://media.example.invalid/play?clen=5000"
+        }
+    }
+}
+
+test "a signed out offer mid-session flags expiry and records the fallback reason" {
+    provide { std.sys.Host, JscUnlock, SixLine.Canned("") } {
+        let plain = "{\"itag\":251,\"url\":\"https://media.example.invalid/play?clen=5000\",\"mimeType\":\"audio/webm; codecs=opus\",\"bitrate\":134000}"
+        provide { http.Client.Stub(.empty()) } {
+            http.ClientStubCtrl.on_post("/youtubei/v1/visitor_id", 200, "{\"responseContext\":{\"visitorData\":\"g1\"}}")
+            http.ClientStubCtrl.on_post("/youtubei/v1/player", 200, answer_of(0, plain))
+            http.ClientStubCtrl.on_get("/play", 206, "ab")
+            let desk = Desk { plan: .Premium, account: Account.from_cookie("SAPISID=k") }
+            let info = desk.resolve("v1")?
+            assert desk.expired && desk.fallback_why == "signed_out" && info.bitrate == 134_000
+            desk.seat(Account {})
+            assert !desk.expired && desk.fallback_why.is_empty()
         }
     }
 }

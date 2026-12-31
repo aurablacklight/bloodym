@@ -2,6 +2,7 @@ namespace gui
 
 priv const COVER_HANDS: u64 = 6
 priv const COVERS_KEPT: u64 = 2_000
+priv const KEEPALIVE_S: u64 = 1200
 
 struct Lines {
     lanes: lanes.Lanes
@@ -159,6 +160,20 @@ priv fn log_toast(was: str, now: str) needs { audio.Native } {
     if !now.is_empty() && now != was { audio.log_line("ui", "toast=$now") }
 }
 
+priv fn Lines.maybe_keepalive(l: Lines, mut s: State) {
+    if s.core.account != .In || s.core.wall_s == 0 {
+        s.keepalive_s = 0
+        return
+    }
+    if s.keepalive_s == 0 {
+        s.keepalive_s = s.core.wall_s
+        return
+    }
+    if s.core.wall_s < s.keepalive_s + KEEPALIVE_S { return }
+    s.keepalive_s = s.core.wall_s
+    let _ = l.lanes.library.try_send(.KeepAlive)
+}
+
 priv fn Lines.turn(l: Lines, mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, save: str) needs { NowCenter, std.os.Libc, std.sys.Clock, std.sys.Fs, audio.Native } {
     s.now_ns = std.sys.Clock.now()
     s.core.wall_s = std.time.wall_ns().to_u64() / 1_000_000_000
@@ -168,6 +183,7 @@ priv fn Lines.turn(l: Lines, mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>
     log_toast(before, was)
     s.core.keep_likes(save)
     settle_toast(mut s, was, mut cmds)
+    l.maybe_keepalive(mut s)
     l.pass(mut s)
     l.publish(mut s)
 }

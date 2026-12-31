@@ -34,6 +34,7 @@ priv fn line_of(msg: core.Msg) -> str {
         .StreamResolved { video_id, .. } => "ready $video_id"
         .StreamFailed { reason, .. } => "failed $reason"
         .PrefetchFailed(id) => "ahead failed $id"
+        .SessionExpired => "expired"
         _ => "other"
     }
 }
@@ -207,5 +208,23 @@ test "a 429 rate limit suspends prefetch during cooldown and session change drop
             lanes.session(Account {})
             assert told(lanes.now.next(mut now_desk)).is_empty()
         }
+    }
+}
+
+test "a mid-session signed out stream emits SessionExpired once" {
+    provide { std.sys.Host, std.tasks.PoolTasks, JscUnlock, SixLine.Canned(""), http.Client.Stub(.empty()) } {
+        let flag = "{\"service\":\"G\",\"params\":[{\"key\":\"logged_in\",\"value\":\"0\"}]}"
+        let fmt = "{\"url\":\"https://media.example.invalid/play?clen=5000\",\"mimeType\":\"audio/webm; codecs=opus\",\"bitrate\":1000}"
+        let body = "{\"responseContext\":{\"serviceTrackingParams\":[$flag]},\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{\"adaptiveFormats\":[$fmt]}}"
+        http.ClientStubCtrl.on_post("/youtubei/v1/visitor_id", 200, "{\"responseContext\":{\"visitorData\":\"g1\"}}")
+        http.ClientStubCtrl.on_post("/youtubei/v1/player", 200, body)
+        http.ClientStubCtrl.on_get("/play", 206, "ab")
+        let lanes = StreamLanes.new()
+        defer StreamLanes.release(move lanes)
+        let desk = Desk { plan: .Premium, account: Account.from_cookie("SAPISID=k") }
+        let _ = lanes.takes(play(1))
+        assert told(lanes.now.next(mut desk)) == ["expired", "ready v1"]
+        let _ = lanes.takes(play(2))
+        assert told(lanes.now.next(mut desk)) == ["ready v2"]
     }
 }

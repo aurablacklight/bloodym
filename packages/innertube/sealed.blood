@@ -11,6 +11,7 @@ pub struct Sealed {
 pub struct Offer {
     pub plan: core.Plan = .Unknown
     pub best: Option<Sealed> = .None
+    pub signed_out: bool = false
 }
 
 priv fn is_premium_format(f: std.json.Cursor) -> bool {
@@ -70,7 +71,7 @@ priv fn sealed_format(f: std.json.Cursor, expires_s: u64, fallback_loud: Option<
 }
 
 pub fn parse_offer(raw: [u8]) -> Offer {
-    if is_signed_out(std.json.Cursor.new(raw)) { return Offer {} }
+    if is_signed_out(std.json.Cursor.new(raw)) { return Offer { signed_out: true } }
     let .Some((cur, expires_s)) = player_formats(raw) else { return Offer {} }
     let fallback_loud = player_loudness_x100(std.json.Cursor.new(raw))
     let offer = Offer { plan: .Free }
