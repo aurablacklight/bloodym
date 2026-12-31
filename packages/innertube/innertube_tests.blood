@@ -488,3 +488,28 @@ test "fetching lyrics with a cached browse id skips the extra next request" {
         }
     }
 }
+
+test "merge_set_cookies updates rotated cookies safely without losing sapisid" {
+    let start = "SAPISID=abc/123; __Secure-1PSIDTS=old1; SID=xyz"
+    assert merge_set_cookies(start, []) is .None
+    assert merge_set_cookies(start, ["__Secure-1PSIDTS=old1; Path=/; Secure"]) is .None
+    let .Some(updated) = merge_set_cookies(start, [
+        "__Secure-1PSIDTS=new2; Path=/; Domain=.youtube.com; Secure; HttpOnly",
+        "__Secure-3PSIDTS=fresh3; Path=/; SameSite=None; Secure",
+        "BAD=val\r\nInjected: 1",
+    ]) else { assert false; return }
+    assert updated.contains("SAPISID=abc/123")
+    assert updated.contains("__Secure-1PSIDTS=new2") && !updated.contains("old1")
+    assert updated.contains("__Secure-3PSIDTS=fresh3") && !updated.contains("Injected")
+    assert merge_set_cookies(start, ["SAPISID=; Path=/"]) is .None
+}
+
+test "mix continuations read musicPlaylistShelfContinuation and bare end-of-mix replies" {
+    let row = "{\"musicResponsiveListItemRenderer\":{\"playlistItemData\":{\"videoId\":\"m2\"},\"flexColumns\":[{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"Mix Track\"}]}}},{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"Artist\"}]}}}]}}"
+    let cont = "{\"responseContext\":{},\"continuationContents\":{\"musicPlaylistShelfContinuation\":{\"contents\":[$row],\"continuations\":[{\"nextContinuationData\":{\"continuation\":\"page-3\"}}]}}}"
+    let .Some(page) = parse_more_songs(std.bytes.of_str(cont).view_of()) else { assert false; return }
+    assert page.tracks.len() == 1 && page.tracks[0].id == "m2" && page.next == "page-3"
+    let bare = "{\"responseContext\":{},\"trackingParams\":\"abc\"}"
+    let .Some(done) = parse_more_songs(std.bytes.of_str(bare).view_of()) else { assert false; return }
+    assert done.tracks.is_empty() && done.next.is_empty()
+}

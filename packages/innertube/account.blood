@@ -33,3 +33,61 @@ pub fn Account.proof(a: Account, now_s: i64) -> str {
     for b in digest { hex.push_hex(b.to_u64(), 2, .Lower) }
     "SAPISIDHASH ${now_s}_${std.text.from_utf8_lossy(hex.view_of())}"
 }
+
+priv fn has_bad_cookie_char(s: str, forbid_eq: bool) -> bool {
+    if s.contains("\r") || s.contains("\n") || s.contains(";") { return true }
+    forbid_eq && s.contains("=")
+}
+
+priv fn parse_cookie_pair(raw: str) -> Option<(str, str)> {
+    let item = raw.trim()
+    let .Some(eq) = (try item.find("=")).ok() else { return .None }
+    let name = item[0..eq].trim()
+    let val = item[eq + 1..item.len()].trim()
+    if name.is_empty() || has_bad_cookie_char(name, true) || has_bad_cookie_char(val, false) { return .None }
+    .Some((name, val))
+}
+
+priv fn parse_set_cookie(header: str) -> Option<(str, str)> {
+    let head = header.split(";")[0]
+    parse_cookie_pair(head)
+}
+
+priv fn upsert_cookie(mut pairs: Vec<(str, str)>, name: str, val: str) -> bool {
+    for i in 0..pairs.len() {
+        if pairs[i].0 != name { continue }
+        if pairs[i].1 == val { return false }
+        pairs[i] = (name.clone(), val.clone())
+        return true
+    }
+    pairs.push((name.clone(), val.clone()))
+    true
+}
+
+priv fn cookie_pairs(cookie: str) -> Vec<(str, str)> {
+    let pairs: Vec<(str, str)> = []
+    for part in cookie.split(";") {
+        if parse_cookie_pair(part) is .Some(pair) { pairs.push(move pair) }
+    }
+    pairs
+}
+
+priv fn apply_set_cookie(mut pairs: Vec<(str, str)>, hdr: str) -> bool {
+    let .Some((name, val)) = parse_set_cookie(hdr) else { return false }
+    upsert_cookie(mut pairs, name, val)
+}
+
+priv fn join_cookies(pairs: Vec<(str, str)>) -> str {
+    std.text.join(["${p.0}=${p.1}" for p in pairs], "; ")
+}
+
+pub fn merge_set_cookies(cookie: str, headers: Vec<str>) -> Option<str> {
+    let pairs = cookie_pairs(cookie)
+    let changed = false
+    for hdr in headers {
+        if apply_set_cookie(mut pairs, hdr) { changed = true }
+    }
+    if !changed { return .None }
+    let joined = join_cookies(pairs)
+    if Account.from_cookie(joined).signed_in() { .Some(joined) } else { .None }
+}

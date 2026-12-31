@@ -11,7 +11,18 @@ priv fn status_of(st: audio.EngineState) -> core.PlayStatus {
     .Stopped
 }
 
+priv fn log_order(order: core.Order, track: u64) needs { audio.Native } {
+    match order {
+        .PlayUrl { take, url, .. } => audio.log_line("audio", "load take=$take host=${audio.safe_url_host(url)}")
+        .Prepare { take, url, .. } => audio.log_line("audio", "prepare take=$take host=${audio.safe_url_host(url)}")
+        .SeekMs(ms) => audio.log_line("audio", "seek track=$track ms=$ms")
+        .Stop => audio.log_line("audio", "stop track=$track")
+        _ => {}
+    }
+}
+
 priv fn obey(p: audio.Player, order: core.Order, track: u64) needs { audio.Native } {
+    log_order(order, track)
     match order {
         .PlayUrl { url, user_agent, .. } => { let _ = p.load(url, user_agent) }
         .SetPaused(on) => p.set_paused(on)
@@ -50,12 +61,17 @@ pub fn Heard.tells(h: Heard, state: audio.EngineState, second: u64, seen: bool) 
     second >= h.second + if seen { 1 } else { UNSEEN_S }
 }
 
-priv fn Heard.report(mut h: Heard, snap: audio.Snapshot, seen: bool, inbox: std.sync.Channel<core.Msg>) needs { Front } {
+priv fn Heard.report(mut h: Heard, p: audio.Player, snap: audio.Snapshot, seen: bool, inbox: std.sync.Channel<core.Msg>) needs { audio.Native, Front } {
     let second = snap.pos_ms / 1000
     let moved = h.hear(snap.track)
+    let state_changed = snap.state != h.state
     if !moved && !h.tells(snap.state, second, seen) { return }
     h.state = snap.state
     h.second = second
+    if state_changed || moved {
+        let err = if snap.state == .Failed { p.last_error() } else { "" }
+        audio.log_line("audio", "state take=${h.take} track=${snap.track} status=${snap.state} failure=${snap.failure} pos_ms=${snap.pos_ms} dur_ms=${snap.dur_ms} err=$err")
+    }
     if snap.trouble() is .Some(detail) { return tell(inbox, .AudioError { take: h.take, pos_ms: snap.pos_ms, detail }) }
     tell(inbox, .AudioTick { take: h.take, status: status_of(snap.state), pos_ms: snap.pos_ms, dur_ms: snap.dur_ms })
 }
@@ -95,7 +111,7 @@ priv fn run_audio_loop(p: audio.Player, l: Lanes) needs { audio.Native, Front } 
             .Err(.Closed) => break
         }
         snap = p.snapshot()
-        heard.report(snap, Front.seen(), l.inbox)
+        heard.report(p, snap, Front.seen(), l.inbox)
     }
 }
 

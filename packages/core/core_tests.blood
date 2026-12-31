@@ -581,3 +581,14 @@ test "artists and albums are awaited until the active query is answered, even wi
     on(mut s, .SearchFound { query: "abc", shelves: [], fault: "No answer" })
     assert !s.finding && s.toast == "No answer"
 }
+
+test "an expired session drops back to guest, restores local likes and warns the listener" {
+    let s = state_with_local_like()
+    on(mut s, .AccountChanged(.In))
+    on(mut s, .ProfileFound(Profile { name: "Aura", handle: "@aura" }))
+    on(mut s, .PlanFound(.Premium))
+    on(mut s, .SessionExpired)
+    assert s.account == .Out && s.profile == Profile {} && s.plan == .Unknown
+    assert s.lib.likes == .Local && s.lib.liked == [0u32]
+    assert s.toast.contains("session expired")
+}

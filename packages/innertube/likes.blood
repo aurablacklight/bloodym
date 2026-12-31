@@ -40,12 +40,42 @@ priv fn shelf_rows(shelf: std.json.Cursor) -> Option<Option<std.json.Cursor>> {
     .Some(.Some(rows))
 }
 
+priv fn next_token(c: std.json.Cursor) -> str {
+    let .Some(cur) = opt_list(c, "continuations") else { return "" }
+    while ((try cur.next_elem()).ok() ?? .None) is .Some(el) {
+        let token = text_in(el, "nextContinuationData", "continuation")
+        if !token.is_empty() { return token }
+    }
+    ""
+}
+
+priv fn section_shelf_rows(sections: std.json.Cursor) -> Option<Option<std.json.Cursor>> {
+    if first_in(sections, "musicPlaylistShelfRenderer") is .Some(shelf) { return shelf_rows(shelf) }
+    if only_notes(sections) { .Some(.None) } else { .None }
+}
+
 priv fn first_rows(contents: std.json.Cursor) -> Option<Option<std.json.Cursor>> {
     if is_bare(contents) { return .Some(.None) }
     let .Some(list) = reach_in(contents, "twoColumnBrowseResultsRenderer.secondaryContents.sectionListRenderer") else { return .None }
     let .Some(sections) = opt_list(list, "contents") else { return .None }
-    if first_in(sections, "musicPlaylistShelfRenderer") is .Some(shelf) { return shelf_rows(shelf) }
-    if only_notes(sections) { .Some(.None) } else { .None }
+    section_shelf_rows(sections)
+}
+
+priv fn playlist_shelf_cont(shelf: std.json.Cursor) -> Option<(Option<std.json.Cursor>, str)> {
+    let .Some(rows) = shelf_rows(shelf) else { return .None }
+    .Some((rows, next_token(shelf)))
+}
+
+priv fn section_list_cont(list: std.json.Cursor) -> Option<(Option<std.json.Cursor>, str)> {
+    let .Some(sections) = opt_list(list, "contents") else { return .Some((.None, "")) }
+    let .Some(rows) = section_shelf_rows(sections) else { return .None }
+    .Some((rows, next_token(list)))
+}
+
+priv fn shelf_continuation(more: std.json.Cursor) -> Option<(Option<std.json.Cursor>, str)> {
+    if opt_obj(more, "musicPlaylistShelfContinuation") is .Some(shelf) { return playlist_shelf_cont(shelf) }
+    if opt_obj(more, "sectionListContinuation") is .Some(list) { return section_list_cont(list) }
+    .None
 }
 
 priv fn song_rows(root: std.json.Cursor) -> Option<Option<std.json.Cursor>> {
@@ -108,9 +138,29 @@ priv fn read_rows(rows: std.json.Cursor) -> Option<SongPage> {
     if odd && page.tracks.is_empty() { .None } else { .Some(move page) }
 }
 
+priv fn read_opt_rows(rows: Option<std.json.Cursor>) -> Option<SongPage> {
+    if rows is .Some(cur) { read_rows(cur) } else { .Some(SongPage {}) }
+}
+
+priv fn parse_continuation(more: std.json.Cursor) -> Option<SongPage> {
+    let .Some((rows, token)) = shelf_continuation(more) else { return .None }
+    let .Some(page) = read_opt_rows(rows) else { return .None }
+    if page.next.is_empty() && !token.is_empty() { page.next = token }
+    .Some(move page)
+}
+
 pub fn parse_songs(raw: [u8]) -> Option<SongPage> {
     let .Some(root) = document(raw) else { return .None }
     if opt_obj(root, "responseContext") is .None { return .None }
+    if opt_obj(root, "continuationContents") is .Some(more) { return parse_continuation(more) }
     let .Some(rows) = song_rows(root) else { return .None }
-    if rows is .Some(cur) { read_rows(cur) } else { .Some(SongPage {}) }
+    read_opt_rows(rows)
+}
+
+pub fn parse_more_songs(raw: [u8]) -> Option<SongPage> {
+    if parse_songs(raw) is .Some(page) { return .Some(move page) }
+    let .Some(root) = document(raw) else { return .None }
+    if opt_obj(root, "responseContext") is .None { return .None }
+    if has_any(root, ["contents", "onResponseReceivedActions", "continuationContents"]) { return .None }
+    .Some(SongPage {})
 }

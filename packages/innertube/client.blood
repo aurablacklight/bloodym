@@ -159,7 +159,7 @@ priv fn retry_after_s(resp: http.ClientResponse) -> u64 {
     std.num.clamp(parsed, 5u64, 300u64)
 }
 
-priv fn post_json(spec: PostSpec) -> Vec<u8> needs { http.Client } fails { Error } {
+priv fn post_resp(spec: PostSpec) -> http.ClientResponse needs { http.Client } fails { Error } {
     let req = try { build_post(spec)? } catch { _ => fail Error.Http { detail: "invalid header" } }
     let resp = match try http.Client.execute(req) {
         .Ok(r) => move r
@@ -167,14 +167,22 @@ priv fn post_json(spec: PostSpec) -> Vec<u8> needs { http.Client } fails { Error
     }
     if resp.status == 429 { fail Error.RateLimited { retry_after_s: retry_after_s(resp) } }
     match try resp.filter_status_ok() {
-        .Ok(ok) => ok.body
+        .Ok(ok) => ok
         .Err(e) => fail fault_of(e)
     }
 }
 
-fn post_as(account: Account, url: str, body: str) -> Vec<u8> needs { http.Client, std.sys.Clock } fails { Error } {
+priv fn post_json(spec: PostSpec) -> Vec<u8> needs { http.Client } fails { Error } {
+    post_resp(spec)?.body
+}
+
+fn post_as_resp(account: Account, url: str, body: str) -> http.ClientResponse needs { http.Client, std.sys.Clock } fails { Error } {
     let proof = if account.signed_in() { account.proof(std.time.wall_ns() / 1_000_000_000) } else { "" }
-    post_json(PostSpec { url: url.clone(), body: body.clone(), ua: WEB_UA, origin: ORIGIN, cookie: account.cookie.clone(), proof, page_id: account.page_id.clone(), auth_user: account.auth_user.clone() })?
+    post_resp(PostSpec { url: url.clone(), body: body.clone(), ua: WEB_UA, origin: ORIGIN, cookie: account.cookie.clone(), proof, page_id: account.page_id.clone(), auth_user: account.auth_user.clone() })?
+}
+
+fn post_as(account: Account, url: str, body: str) -> Vec<u8> needs { http.Client, std.sys.Clock } fails { Error } {
+    post_as_resp(account, url, body)?.body
 }
 
 pub const NEXT_PART: str = "up next"
@@ -225,10 +233,16 @@ pub fn fetch_profile(account: Account) -> core.Profile needs { http.Client, std.
     profile
 }
 
+pub fn fetch_profile_session(account: Account) -> (core.Profile, core.Plan, Option<str>) needs { http.Client, std.sys.Clock } fails { Error } {
+    let resp = post_as_resp(account, "$ORIGIN/youtubei/v1/account/account_menu?prettyPrint=false", std.json.encode(GuestBody {}))?
+    let .Some(profile) = parse_profile(resp.body.view_of()) else { fail unreadable(resp.body.view_of(), "your account") }
+    let refreshed = merge_set_cookies(account.cookie, resp.headers.get_all("Set-Cookie"))
+    (profile, parse_profile_plan(resp.body.view_of()), refreshed)
+}
+
 pub fn fetch_profile_with_plan(account: Account) -> (core.Profile, core.Plan) needs { http.Client, std.sys.Clock } fails { Error } {
-    let raw = post_as(account, "$ORIGIN/youtubei/v1/account/account_menu?prettyPrint=false", std.json.encode(GuestBody {}))?
-    let .Some(profile) = parse_profile(raw.view_of()) else { fail unreadable(raw.view_of(), "your account") }
-    (profile, parse_profile_plan(raw.view_of()))
+    let (profile, plan, _) = fetch_profile_session(account)?
+    (profile, plan)
 }
 
 pub fn fetch_channels(account: Account) -> Vec<core.Channel> needs { http.Client, std.sys.Clock } fails { Error } {
@@ -266,7 +280,9 @@ priv fn fetch_songs(account: Account, body: str) -> SongPage needs { http.Client
 }
 
 pub fn fetch_more_songs(account: Account, next: str) -> SongPage needs { http.Client, std.sys.Clock } fails { Error } {
-    fetch_songs(account, std.json.encode(MoreBody { continuation: next.clone() }))?
+    let raw = browse(account, std.json.encode(MoreBody { continuation: next.clone() }))?
+    let .Some(page) = parse_more_songs(raw.view_of()) else { fail change_in(PLAYLIST_PART) }
+    page
 }
 
 priv fn fetch_page_of(account: Account, id: str) -> Vec<u8> needs { http.Client, std.sys.Clock } fails { Error } {

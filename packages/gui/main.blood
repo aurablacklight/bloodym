@@ -42,26 +42,41 @@ priv fn cache_dir() -> str needs { std.sys.Env } {
     "${std.sys.Env.var("XDG_CACHE_HOME") ?? "$home/.cache"}/bloodym"
 }
 
+priv fn log_path() -> str needs { std.sys.Env } {
+    if on_windows() {
+        let local = std.sys.Env.var("LOCALAPPDATA") ?? ""
+        return if local.is_empty() { "" } else { "$local/bloodym/bloodym.log" }
+    }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.is_empty() { return "" }
+    if on_mac() { return "$home/Library/Logs/Bloodym/bloodym.log" }
+    "${std.sys.Env.var("XDG_STATE_HOME") ?? "$home/.local/state"}/bloodym/bloodym.log"
+}
+
 priv const DNS_TTL_NS: u64 = 300_000_000_000
 priv const MAX_DECOMPRESS_BYTES: u64 = 8 * 1024 * 1024
 
 priv fn run_live() -> u8 needs { ui.WindowHost, std.sys.Host, std.sys.ProcSys, std.os.Libc, http.Client, audio.Native, innertube.JscUnlock, innertube.SixLine, Glass, NowCenter, Cred, std.tasks.Tasks } {
+    audio.log_open(log_path())
+    defer audio.log_close()
     let dir = config_dir()
     let s = State { core: core.State.load_dir(dir) }
     s.heading = ((std.time.wall_ns().to_u64() / 1_000_000) ^ (std.sys.Clock.now() / 1_000)) % HEADINGS.len()
     s.core.drawer = .Hidden
     let helper = helper_path("bloodym-signin")
+    let unlocker = helper_path("bloodym-unlock")
     let updater = helper_path("bloodym-update")
     if !updater.is_empty() { s.update = .Idle }
     let cache = cache_dir()
     if helper.is_empty() { reload(mut s) } else { greet(mut s) }
     let restored = s.core.now_id()
-    if !restored.is_empty() { s.errands.push(.Core(.Prefetch { video_id: restored })) }
+    if !restored.is_empty() { s.errands.push(.Core(.Prefetch { video_id: restored.clone() })) }
+    audio.log_line("app", "start helper=${!helper.is_empty()} unlocker=${!unlocker.is_empty()} updater=${!updater.is_empty()} restored=$restored vol=${s.core.play.volume} muted=${s.core.play.muted}")
     run_window(move s, Launch {
         fonts: font_dir(),
         save: dir,
         helper,
-        unlocker: helper_path("bloodym-unlock"),
+        unlocker,
         updater,
         cache: if cache.is_empty() { "" } else { "$cache/covers" },
         player: if cache.is_empty() { "" } else { "$cache/player" },

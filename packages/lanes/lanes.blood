@@ -14,6 +14,7 @@ pub struct Lanes {
     pub words: std.sync.Channel<Call>
     pub streams: innertube.StreamLanes
     pub orders: std.sync.Channel<SoundCall>
+    pub refreshed: std.sync.Channel<str>
     pub lyric_ids: std.sync.Shared<std.sync.Mutex<Map<str, str>>>
     pub lyric_meta: std.sync.Shared<std.sync.Mutex<Map<str, core.Track>>>
 }
@@ -26,19 +27,21 @@ pub fn Lanes.open() -> Lanes {
         words: std.sync.Channel.unbounded()
         streams: innertube.StreamLanes.new()
         orders: std.sync.Channel.unbounded()
+        refreshed: std.sync.Channel.unbounded()
         lyric_ids: std.sync.Shared.new_mutex<Map<str, str>>(Map.new())
         lyric_meta: std.sync.Shared.new_mutex<Map<str, core.Track>>(Map.new())
     }
 }
 
 pub fn Lanes.release(move l: Lanes) {
-    let Lanes { inbox, library, fast, words, streams, orders, lyric_ids, lyric_meta } = move l
+    let Lanes { inbox, library, fast, words, streams, orders, refreshed, lyric_ids, lyric_meta } = move l
     std.sync.Channel.release(move inbox)
     std.sync.Channel.release(move library)
     std.sync.Channel.release(move fast)
     std.sync.Channel.release(move words)
     innertube.StreamLanes.release(move streams)
     std.sync.Channel.release(move orders)
+    std.sync.Channel.release(move refreshed)
     std.sync.Shared.release_with(move lyric_ids) { move m => let _ = std.sync.Mutex.into_inner(move m) }
     std.sync.Shared.release_with(move lyric_meta) { move m => let _ = std.sync.Mutex.into_inner(move m) }
 }

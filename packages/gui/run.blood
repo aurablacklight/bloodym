@@ -84,9 +84,35 @@ fn Lines.admit(l: Lines, account: innertube.Account) {
     l.lanes.session(account)
 }
 
-priv fn Lines.pass(l: Lines, mut s: State) {
+fn Lines.admit_quiet(l: Lines, account: innertube.Account) {
+    let _ = l.likes.try_send(.Session(account.clone()))
+    l.lanes.streams.session(account)
+    let _ = l.lanes.fast.try_send(.Session(account.clone()))
+}
+
+priv fn log_errand(e: Errand) needs { audio.Native } {
+    match e {
+        .Mix { id } => audio.log_line("ui", "errand mix id=$id")
+        .Core(.ResolveAndPlay { track_idx, video_id }) => audio.log_line("ui", "errand play idx=$track_idx id=$video_id")
+        .Core(.LoadHome { mood }) => audio.log_line("ui", "errand home mood=$mood")
+        .Core(.FetchNext { video_id }) => audio.log_line("ui", "errand next id=$video_id")
+        _ => {}
+    }
+}
+
+priv fn log_ui_msg(msg: core.Msg, pending: str) needs { audio.Native } {
+    match msg {
+        .MixLoaded { id, tracks } => audio.log_line("ui", "mix_loaded id=$id tracks=${tracks.len()} pending=$pending")
+        .NetworkError { detail } => audio.log_line("ui", "net_err detail=$detail")
+        .AudioError { take, pos_ms, detail } => audio.log_line("ui", "audio_err take=$take pos_ms=$pos_ms detail=$detail")
+        _ => {}
+    }
+}
+
+priv fn Lines.pass(l: Lines, mut s: State) needs { audio.Native } {
     let errands = std.mem.replace(mut s.errands, [])
     for errand in move errands {
+        log_errand(errand)
         if errand is .Core(.FetchLyrics { .. }) && s.core.current_track() is .Some(t) {
             l.lanes.note_track(t.clone())
         }
@@ -102,15 +128,26 @@ priv fn Lines.heed_updates(l: Lines, mut s: State) {
     for x in news { s.heed_update(x) }
 }
 
-priv fn Lines.pump(l: Lines, mut s: State, mut cmds: ui.Cmds<Msg>) needs { NowCenter, std.os.Libc } {
+priv fn Lines.heed_refreshed(l: Lines, s: State) {
+    let cookies: Vec<str> = []
+    let _ = l.lanes.refreshed.drain(mut cookies)
+    if s.core.account != .In || cookies.is_empty() { return }
+    let latest = cookies[cookies.len() - 1].clone()
+    let _ = l.doors.try_send(.Refresh { cookie: latest, page_id: s.core.channel.clone() })
+}
+
+priv fn Lines.pump(l: Lines, mut s: State, mut cmds: ui.Cmds<Msg>) needs { NowCenter, std.os.Libc, audio.Native } {
     l.wake.hush()
     let was = s.core.toast.clone()
     let news: Vec<core.Msg> = []
     let _ = l.lanes.inbox.drain(mut news)
     for msg in move news {
+        log_ui_msg(msg, s.pending)
+        if msg is .SessionExpired { let _ = l.doors.try_send(.Expire) }
         for want in covers_ahead(msg, s.scale) { let _ = l.stock.try_send(want.clone()) }
         hear(mut s, move msg)
     }
+    l.heed_refreshed(s)
     l.heed_updates(mut s)
     for order in take_remotes() { s.heed(order) }
     l.frame_art(mut s)
@@ -118,11 +155,17 @@ priv fn Lines.pump(l: Lines, mut s: State, mut cmds: ui.Cmds<Msg>) needs { NowCe
     s.carry_on(mut cmds)
 }
 
-priv fn Lines.turn(l: Lines, mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, save: str) needs { NowCenter, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+priv fn log_toast(was: str, now: str) needs { audio.Native } {
+    if !now.is_empty() && now != was { audio.log_line("ui", "toast=$now") }
+}
+
+priv fn Lines.turn(l: Lines, mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, save: str) needs { NowCenter, std.os.Libc, std.sys.Clock, std.sys.Fs, audio.Native } {
     s.now_ns = std.sys.Clock.now()
     s.core.wall_s = std.time.wall_ns().to_u64() / 1_000_000_000
+    let before = s.core.toast.clone()
     if msg is .Pump { l.pump(mut s, mut cmds) } else { on(mut s, move msg, mut cmds) }
     let was = s.core.toast.clone()
+    log_toast(before, was)
     s.core.keep_likes(save)
     settle_toast(mut s, was, mut cmds)
     l.pass(mut s)
@@ -216,7 +259,7 @@ priv fn sync_window(mut r: ui.app.Runner<ui.app.Main, Msg>, l: Lines, mut look: 
     if changed { r.invalidate(ui.app.MAIN) }
 }
 
-priv fn window_loop(mut s: State, l: Lines, launch: Launch) -> u8 needs { ui.WindowHost, Glass, NowCenter, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+priv fn window_loop(mut s: State, l: Lines, launch: Launch) -> u8 needs { ui.WindowHost, Glass, NowCenter, std.os.Libc, std.sys.Clock, std.sys.Fs, audio.Native } {
     Glass.settle()
     s.deck.live = NowCenter.open(l.wake.write) != 0
     defer NowCenter.close()

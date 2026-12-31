@@ -4,7 +4,7 @@ Package {
     ffi: Ffi {
         symbols: ["bym_*"]
         common: Link {
-            c_sources: ["c/engine.c", "c/chunk_io.c"]
+            c_sources: ["c/engine.c", "c/chunk_io.c", "c/diag_log.c"]
             include_dirs: ["c"]
             c_flags: ["-std=c17", "-O2", "-Wall", "-Wextra"]
         }

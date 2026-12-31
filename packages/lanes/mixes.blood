@@ -65,25 +65,41 @@ priv fn MixDesk.extend(mut d: MixDesk, page: innertube.SongPage) -> Vec<core.Msg
     news
 }
 
-pub fn MixDesk.open(mut d: MixDesk, id: str) -> Vec<core.Msg> needs { http.Client, std.sys.Clock, std.sys.Fs } {
+priv fn log_mix_page(kind: str, id: str, page: innertube.SongPage) needs { audio.Native } {
+    let first = if page.tracks.is_empty() { "" } else { page.tracks[0].id.clone() }
+    audio.log_line("mix", "$kind id=$id tracks=${page.tracks.len()} next=${!page.next.is_empty()} cut=${page.cut} first=$first")
+}
+
+pub fn MixDesk.open(mut d: MixDesk, id: str) -> Vec<core.Msg> needs { http.Client, std.sys.Clock, std.sys.Fs, audio.Native } {
     d.id = id.clone()
     d.next = ""
     let kept = mix_from_fixture(d.dir)
     if !kept.is_empty() { return [.MixLoaded { id: id.clone(), tracks: kept }] }
     if d.cached.get_view(id) is .Some(hit) {
         d.next = hit.next.clone()
+        audio.log_line("mix", "open id=$id cached=true tracks=${hit.tracks.len()} next=${!hit.next.is_empty()}")
         return [.MixLoaded { id: id.clone(), tracks: hit.tracks.clone() }]
     }
     match try innertube.fetch_mix(d.account, id) {
-        .Ok(page) => d.show(page.clone())
-        .Err(e) => [.MixLoaded { id: id.clone(), tracks: [] }, .NetworkError { detail: e.explain("This playlist would not open. Check your connection") }]
+        .Ok(page) => {
+            log_mix_page("open", id, page)
+            d.show(page.clone())
+        }
+        .Err(e) => {
+            audio.log_line("mix", "open id=$id signed_in=${d.account.signed_in()} err=$e")
+            [.MixLoaded { id: id.clone(), tracks: [] }, .NetworkError { detail: e.explain("This playlist would not open. Check your connection") }]
+        }
     }
 }
 
-pub fn MixDesk.turn_page(mut d: MixDesk) -> Vec<core.Msg> needs { http.Client, std.sys.Clock } {
+pub fn MixDesk.turn_page(mut d: MixDesk) -> Vec<core.Msg> needs { http.Client, std.sys.Clock, audio.Native } {
     match try innertube.fetch_more_songs(d.account, d.next) {
-        .Ok(page) => d.extend(page)
+        .Ok(page) => {
+            log_mix_page("page", d.id, page)
+            d.extend(page)
+        }
         .Err(e) => {
+            audio.log_line("mix", "page id=${d.id} err=$e")
             d.next = ""
             let _ = d.cached.shift_remove(d.id)
             e.warning()

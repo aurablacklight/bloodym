@@ -6,7 +6,7 @@ priv layer Unseen: Front {
 }
 
 test "lyrics reuse what the radio answer already said about them" {
-    provide { std.sys.Host, Unseen } {
+    provide { std.sys.Host, audio.Native, Unseen } {
         let next = std.sys.Fs.read_text("fixtures/next.json")?
         let words = std.sys.Fs.read_text("fixtures/lyrics.json")?
         provide { http.Client.Stub(.empty()) } {
@@ -48,7 +48,7 @@ priv fn answer(file: str, name: str) needs { std.sys.Fs, http.ClientStubCtrl } {
 priv fn warns_of(msg: core.Msg, part: str) -> bool { msg is .NetworkError { detail } && detail.contains(part) }
 
 test "broken lyrics are told and leave the songs up next, a broken queue leaves the lyrics" {
-    provide { std.sys.Host, http.Client.Stub(.empty()) } {
+    provide { std.sys.Host, audio.Native, http.Client.Stub(.empty()) } {
         let l = Lanes.open()
         defer l.release()
         answer("next", "broken_lyrics")
@@ -65,7 +65,7 @@ test "broken lyrics are told and leave the songs up next, a broken queue leaves 
 }
 
 test "a changed search and home are named, a playlist cut short is told and asked for anew" {
-    provide { std.sys.Host, http.Client.Stub(.empty()) } {
+    provide { std.sys.Host, audio.Native, http.Client.Stub(.empty()) } {
         answer("search", "renamed_rows")
         let found = run_search("sample")
         assert found[0] is .SearchFailed(_) && warns_of(found[1], "search")
@@ -112,7 +112,7 @@ priv fn card_ids(feed: core.Feed) -> Vec<str> {
 }
 
 test "artists come before albums on one shelf and playlists fill the next" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
+    provide { std.sys.Host, std.tasks.PoolTasks, audio.Native, http.Client.Stub(.empty()) } {
         for (path, id) in [("artists", "UC1"), ("albums", "MPREb1"), ("playlists", "VLPL1")] { http.ClientStubCtrl.on_post("/$path", 200, row_of(id)) }
         provide { PathOfFilter } {
             let news = run_catalog("moon")
@@ -126,7 +126,7 @@ test "artists come before albums on one shelf and playlists fill the next" {
 }
 
 test "only the newest query is looked up, and a broken answer still ends the wait and is told" {
-    provide { std.sys.Host, std.tasks.PoolTasks, Unseen, http.Client.Stub(.empty()) } {
+    provide { std.sys.Host, std.tasks.PoolTasks, audio.Native, Unseen, http.Client.Stub(.empty()) } {
         answer("search", "renamed_sections")
         let queries = std.sync.Channel.unbounded<str>()
         let inbox = std.sync.Channel.unbounded<core.Msg>()
@@ -143,7 +143,7 @@ test "only the newest query is looked up, and a broken answer still ends the wai
     }
 }
 
-priv fn settle(mut man: Shelfman, account: innertube.Account) needs { http.Client, std.sys.Clock, std.sys.Fs } {
+priv fn settle(mut man: Shelfman, account: innertube.Account) needs { http.Client, std.sys.Clock, std.sys.Fs, audio.Native } {
     let _ = man.seat(account)
     while !man.resting() { let _ = man.turn_page() }
 }
@@ -153,7 +153,7 @@ priv fn channel_asks() -> u64 needs { http.ClientStubCtrl } {
 }
 
 test "the channel list is asked for once per sign-in, not once per channel" {
-    provide { std.sys.Host, http.Client.Stub(.empty()) } {
+    provide { std.sys.Host, audio.Native, http.Client.Stub(.empty()) } {
         let man = Shelfman {}
         let member = innertube.Account.from_cookie("SAPISID=k")
         settle(mut man, member)
@@ -164,5 +164,16 @@ test "the channel list is asked for once per sign-in, not once per channel" {
         assert channel_asks() == 1
         settle(mut man, member)
         assert channel_asks() == 2
+    }
+}
+
+test "an expired cookie on account_menu emits SessionExpired instead of staying stuck signed in" {
+    provide { std.sys.Host, audio.Native, http.Client.Stub(.empty()) } {
+        let logged_out = "{\"responseContext\":{\"serviceTrackingParams\":[{\"service\":\"GFEEDBACK\",\"params\":[{\"key\":\"logged_in\",\"value\":\"0\"}]}]}}"
+        http.ClientStubCtrl.on_post("/youtubei/v1/account/account_menu", 200, logged_out)
+        let member = innertube.Account.from_cookie("SAPISID=stale")
+        let refreshed = ""
+        let news = run_profile(member, mut refreshed)
+        assert news == [core.Msg.SessionExpired] && refreshed.is_empty()
     }
 }

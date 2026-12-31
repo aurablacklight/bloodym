@@ -917,7 +917,7 @@ test "the photo in the bar opens the big view and closes it again" {
 }
 
 test "a long playlist arrives page by page and its queue grows with it" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, audio.Native } {
         let first = std.sys.Fs.read_text("fixtures/likes.json")?
         let more = std.sys.Fs.read_text("fixtures/likes_more.json")?
         let desk = lanes.MixDesk {}
@@ -1004,7 +1004,7 @@ test "a mood asks for its own home and a second click goes back" {
 }
 
 test "the home desk brings every page in turn and ends with the last" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, audio.Native } {
         let first = std.sys.Fs.read_text("fixtures/home_own.json")?
         let more = std.sys.Fs.read_text("fixtures/home_more.json")?
         let desk = lanes.HomeDesk {}
@@ -1162,7 +1162,7 @@ priv layer Unwatched: lanes.Front {
     fn seen() -> bool { false }
 }
 
-priv fn catalog_news(query: str) -> Vec<core.Msg> needs { http.Client, std.tasks.Tasks, lanes.Front } {
+priv fn catalog_news(query: str) -> Vec<core.Msg> needs { http.Client, std.tasks.Tasks, audio.Native, lanes.Front } {
     let queries = std.sync.Channel.unbounded<str>()
     let inbox = std.sync.Channel.unbounded<core.Msg>()
     let _ = queries.try_send(query.clone())
@@ -1176,7 +1176,7 @@ priv fn catalog_news(query: str) -> Vec<core.Msg> needs { http.Client, std.tasks
 }
 
 test "a lookup that fails late says nothing over a newer search or a loading home page" {
-    provide { std.sys.Host, std.tasks.PoolTasks, Unwatched, http.Client.Stub(.empty()) } {
+    provide { std.sys.Host, std.tasks.PoolTasks, audio.Native, Unwatched, http.Client.Stub(.empty()) } {
         http.ClientStubCtrl.set_default_reply(.Some(.Ok { status: 503 }))
         let late = catalog_news("moon")
         let s = State {}
