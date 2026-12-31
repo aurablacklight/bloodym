@@ -37,6 +37,7 @@ pub enum Msg {
     MixLoaded { id: str, tracks: Vec<Track> },
     MixMore { id: str, tracks: Vec<Track> },
     AccountChanged(Account),
+    SessionExpired,
     PlanFound(Plan),
     ProfileFound(Profile),
     ChannelsFound(Vec<Channel>),

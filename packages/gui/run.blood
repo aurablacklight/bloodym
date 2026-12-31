@@ -84,6 +84,12 @@ fn Lines.admit(l: Lines, account: innertube.Account) {
     l.lanes.session(account)
 }
 
+fn Lines.admit_quiet(l: Lines, account: innertube.Account) {
+    let _ = l.likes.try_send(.Session(account.clone()))
+    l.lanes.streams.session(account)
+    let _ = l.lanes.fast.try_send(.Session(account.clone()))
+}
+
 priv fn log_errand(e: Errand) needs { audio.Native } {
     match e {
         .Mix { id } => audio.log_line("ui", "errand mix id=$id")
@@ -122,6 +128,14 @@ priv fn Lines.heed_updates(l: Lines, mut s: State) {
     for x in news { s.heed_update(x) }
 }
 
+priv fn Lines.heed_refreshed(l: Lines, s: State) {
+    let cookies: Vec<str> = []
+    let _ = l.lanes.refreshed.drain(mut cookies)
+    if s.core.account != .In || cookies.is_empty() { return }
+    let latest = cookies[cookies.len() - 1].clone()
+    let _ = l.doors.try_send(.Refresh { cookie: latest, page_id: s.core.channel.clone() })
+}
+
 priv fn Lines.pump(l: Lines, mut s: State, mut cmds: ui.Cmds<Msg>) needs { NowCenter, std.os.Libc, audio.Native } {
     l.wake.hush()
     let was = s.core.toast.clone()
@@ -129,9 +143,11 @@ priv fn Lines.pump(l: Lines, mut s: State, mut cmds: ui.Cmds<Msg>) needs { NowCe
     let _ = l.lanes.inbox.drain(mut news)
     for msg in move news {
         log_ui_msg(msg, s.pending)
+        if msg is .SessionExpired { let _ = l.doors.try_send(.Expire) }
         for want in covers_ahead(msg, s.scale) { let _ = l.stock.try_send(want.clone()) }
         hear(mut s, move msg)
     }
+    l.heed_refreshed(s)
     l.heed_updates(mut s)
     for order in take_remotes() { s.heed(order) }
     l.frame_art(mut s)

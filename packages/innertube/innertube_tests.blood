@@ -488,3 +488,18 @@ test "fetching lyrics with a cached browse id skips the extra next request" {
         }
     }
 }
+
+test "merge_set_cookies updates rotated cookies safely without losing sapisid" {
+    let start = "SAPISID=abc/123; __Secure-1PSIDTS=old1; SID=xyz"
+    assert merge_set_cookies(start, []) is .None
+    assert merge_set_cookies(start, ["__Secure-1PSIDTS=old1; Path=/; Secure"]) is .None
+    let .Some(updated) = merge_set_cookies(start, [
+        "__Secure-1PSIDTS=new2; Path=/; Domain=.youtube.com; Secure; HttpOnly",
+        "__Secure-3PSIDTS=fresh3; Path=/; SameSite=None; Secure",
+        "BAD=val\r\nInjected: 1",
+    ]) else { assert false; return }
+    assert updated.contains("SAPISID=abc/123")
+    assert updated.contains("__Secure-1PSIDTS=new2") && !updated.contains("old1")
+    assert updated.contains("__Secure-3PSIDTS=fresh3") && !updated.contains("Injected")
+    assert merge_set_cookies(start, ["SAPISID=; Path=/"]) is .None
+}

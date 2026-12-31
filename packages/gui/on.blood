@@ -163,6 +163,11 @@ priv fn door_news(door: Door, account: core.Account) -> str {
 }
 
 priv fn pass_door(mut s: State, msg: core.Msg) {
+    if msg is .SessionExpired {
+        s.leaving = false
+        s.door = .Idle
+        return
+    }
     let .AccountChanged(account) = msg else { return }
     s.leaving = false
     let news = door_news(s.door, account)

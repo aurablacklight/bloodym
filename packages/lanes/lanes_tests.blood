@@ -166,3 +166,14 @@ test "the channel list is asked for once per sign-in, not once per channel" {
         assert channel_asks() == 2
     }
 }
+
+test "an expired cookie on account_menu emits SessionExpired instead of staying stuck signed in" {
+    provide { std.sys.Host, audio.Native, http.Client.Stub(.empty()) } {
+        let logged_out = "{\"responseContext\":{\"serviceTrackingParams\":[{\"service\":\"GFEEDBACK\",\"params\":[{\"key\":\"logged_in\",\"value\":\"0\"}]}]}}"
+        http.ClientStubCtrl.on_post("/youtubei/v1/account/account_menu", 200, logged_out)
+        let member = innertube.Account.from_cookie("SAPISID=stale")
+        let refreshed = ""
+        let news = run_profile(member, mut refreshed)
+        assert news == [core.Msg.SessionExpired] && refreshed.is_empty()
+    }
+}

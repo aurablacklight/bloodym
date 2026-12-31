@@ -13,6 +13,8 @@ pub enum Errand {
     Restore { page_id: str },
     SignIn,
     SignOut,
+    Expire,
+    Refresh { cookie: str, page_id: str },
     Update(Chore),
 }
 
@@ -81,16 +83,36 @@ priv fn windows_door(helper: str, errand: Errand) -> Option<str> needs { std.sys
     }
 }
 
+priv fn handle_expire(helper: str, l: Lines) needs { std.sys.Process, audio.Native, Cred } {
+    let cleared = if std.os.target() == .Windows { clear_local_session() } else { ask_helper(helper, "signout") is .Some(_) }
+    audio.log_line("auth", "expired cleared=$cleared")
+    l.admit(innertube.Account {})
+}
+
+priv fn handle_refresh(cookie: str, page_id: str, l: Lines) needs { audio.Native, Cred } {
+    let acc = account_behind(.Restore { page_id: page_id.clone() }, cookie)
+    if !acc.signed_in() { return }
+    let saved = if std.os.target() == .Windows { save_local_session(acc.cookie) } else { false }
+    audio.log_line("auth", "cookies persisted=$saved")
+    l.admit_quiet(acc)
+}
+
+priv fn handle_door(helper: str, errand: Errand, l: Lines) needs { std.sys.Process, std.os.Libc, audio.Native, Glass, Cred } {
+    if errand is .Expire { return handle_expire(helper, l) }
+    if errand is .Refresh { cookie, page_id } { return handle_refresh(cookie, page_id, l) }
+    let found = if std.os.target() == .Windows { windows_door(helper, errand) } else { ask_helper(helper, door_verb(errand)) }
+    if found is .Some(cookie) {
+        let acc = account_behind(errand, cookie)
+        audio.log_line("auth", "door=${door_verb(errand)} ok=true signed_in=${acc.signed_in()}")
+        l.admit(acc)
+    } else {
+        audio.log_line("auth", "door=${door_verb(errand)} ok=false")
+        if errand is .Restore { .. } { l.admit(innertube.Account {}) } else { tell(l.lanes.inbox, l.wake, .AccountChanged(if errand is .SignOut { .In } else { .Out })) }
+    }
+}
+
 pub fn account_worker(helper: str, l: Lines) needs { std.sys.Process, std.os.Libc, audio.Native, Glass, Cred } {
     while (try l.doors.recv()).ok() is .Some(errand) {
-        let found = if std.os.target() == .Windows { windows_door(helper, errand) } else { ask_helper(helper, door_verb(errand)) }
-        if found is .Some(cookie) {
-            let acc = account_behind(errand, cookie)
-            audio.log_line("auth", "door=${door_verb(errand)} ok=true signed_in=${acc.signed_in()}")
-            l.admit(acc)
-        } else {
-            audio.log_line("auth", "door=${door_verb(errand)} ok=false")
-            if errand is .Restore { .. } { l.admit(innertube.Account {}) } else { tell(l.lanes.inbox, l.wake, .AccountChanged(if errand is .SignOut { .In } else { .Out })) }
-        }
+        handle_door(helper, errand, l)
     }
 }

@@ -1,13 +1,20 @@
 namespace core
 
 pub fn is_likes_msg(msg: Msg) -> bool {
-    msg is .AccountChanged(_) | .PlanFound(_) | .ProfileFound(_) | .LikesLoaded { .. } | .LikesFresh { .. } | .LikesFailed | .LikeSaved { .. }
+    msg is .AccountChanged(_) | .SessionExpired | .PlanFound(_) | .ProfileFound(_) | .LikesLoaded { .. } | .LikesFresh { .. } | .LikesFailed | .LikeSaved { .. }
 }
 
 pub fn on_likes(mut s: State, move msg: Msg) {
     if msg is .PlanFound(plan) { return on_plan(mut s, plan) }
     if msg is .ProfileFound(profile) { return on_profile(mut s, profile) }
+    if msg is .SessionExpired { return on_session_expired(mut s) }
     on_list(mut s, move msg)
+}
+
+priv fn on_session_expired(mut s: State) {
+    if s.account != .In { return }
+    on_account(mut s, .Out)
+    s.toast = "Your YouTube Music session expired. Sign in again"
 }
 
 priv fn on_list(mut s: State, move msg: Msg) {

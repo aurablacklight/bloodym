@@ -201,19 +201,26 @@ priv fn run_library(account: innertube.Account) -> core.Msg needs { http.Client,
     }
 }
 
-priv fn run_profile(account: innertube.Account) -> Vec<core.Msg> needs { http.Client, std.sys.Clock, audio.Native } {
+priv fn auth_err(tag: str, e: innertube.Error) -> Vec<core.Msg> needs { audio.Native } {
+    audio.log_line("auth", "$tag err=$e")
+    if e is .Account { .. } { return [.SessionExpired] }
+    e.warning()
+}
+
+priv fn run_profile(account: innertube.Account, mut refreshed: str) -> Vec<core.Msg> needs { http.Client, std.sys.Clock, audio.Native } {
     if !account.signed_in() { return [] }
-    match try innertube.fetch_profile_with_plan(account) {
-        .Ok((profile, plan)) => {
+    match try innertube.fetch_profile_session(account) {
+        .Ok((profile, plan, updated)) => {
+            if updated is .Some(cookie) {
+                refreshed = cookie.clone()
+                audio.log_line("auth", "cookies refreshed")
+            }
             audio.log_line("auth", "profile ok plan=$plan")
             let out: Vec<core.Msg> = [.ProfileFound(profile)]
             if plan != .Unknown { out.push(.PlanFound(plan)) }
             out
         }
-        .Err(e) => {
-            audio.log_line("auth", "profile err=$e")
-            e.warning()
-        }
+        .Err(e) => auth_err("profile", e)
     }
 }
 
@@ -224,15 +231,13 @@ priv fn run_channels(account: innertube.Account) -> Vec<core.Msg> needs { http.C
             audio.log_line("auth", "channels ok count=${channels.len()}")
             [.ChannelsFound(channels)]
         }
-        .Err(e) => {
-            audio.log_line("auth", "channels err=$e")
-            e.warning()
-        }
+        .Err(e) => auth_err("channels", e)
     }
 }
 
 struct Shelfman {
     home: HomeDesk = HomeDesk {}
+    refreshed: str = ""
     owes_profile: bool = false
     owes_library: bool = false
     owes_channels: bool = false
@@ -260,7 +265,7 @@ priv fn Shelfman.take(mut k: Shelfman, call: Call, lyric_ids: std.sync.Shared<st
 fn Shelfman.turn_page(mut k: Shelfman) -> Vec<core.Msg> needs { http.Client, std.sys.Clock, audio.Native } {
     if k.owes_profile {
         k.owes_profile = false
-        return run_profile(k.home.account)
+        return run_profile(k.home.account, mut k.refreshed)
     }
     if k.owes_library {
         k.owes_library = false
@@ -283,12 +288,20 @@ priv fn step_library(mut man: Shelfman, call: Call, l: Lanes) needs { http.Clien
     tell_all(man.take(call, l.lyric_ids, l.lyric_meta), l.inbox)
 }
 
+priv fn flush_refreshed(mut man: Shelfman, l: Lanes) {
+    if man.refreshed.is_empty() { return }
+    let _ = l.refreshed.try_send(std.mem.replace(mut man.refreshed, ""))
+}
+
 pub fn library_worker(dir: str, l: Lanes) needs { http.Client, std.sys.Clock, std.sys.Fs, audio.Native, Front } {
     let man = Shelfman { home: HomeDesk { dir: dir.clone() } }
     while true {
         match next_call(l.library, man.resting()) {
             .Ok(call) => step_library(mut man, call, l)
-            .Err(.Empty) => tell_all(man.turn_page(), l.inbox)
+            .Err(.Empty) => {
+                tell_all(man.turn_page(), l.inbox)
+                flush_refreshed(mut man, l)
+            }
             .Err(.Closed) => break
         }
     }
