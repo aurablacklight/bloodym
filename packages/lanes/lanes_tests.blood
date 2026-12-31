@@ -222,3 +222,11 @@ test "infinite RD auto-mixes cap background pagination cleanly while regular pla
         assert !desk.resting()
     }
 }
+
+test "fallback_note maps stream fallback codes to friendly messages" {
+    assert fallback_note("signed_out").contains("expired")
+    assert fallback_note("free_account").contains("Free plan")
+    assert fallback_note("age_restricted").contains("age")
+    assert fallback_note("no_audio_format").contains("usable signed-in audio")
+    assert fallback_note("no_offer").contains("no playable stream")
+}

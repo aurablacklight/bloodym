@@ -40,12 +40,15 @@ test "the two premium formats tell a premium account from a free one" {
     let premium = offer_in(full_answer("locked"))
     assert premium.plan == .Premium && !premium.signed_out
     assert premium.best is .Some(best) && best.info.bitrate == 268_000 && best.info.mime.contains("opus")
+    assert premium.standard is .Some(std_fmt) && std_fmt.info.bitrate == 134_000
     let free = offer_in(answer_of(1, format_of(251, "webm; codecs=opus", 134_000, "locked")))
-    assert free.plan == .Free && free.best is .None && !free.signed_out
+    assert free.plan == .Free && free.best is .None && free.standard is .Some(_) && !free.signed_out
     let expired = offer_in(answer_of(0, format_of(251, "webm; codecs=opus", 134_000, "locked")))
     assert expired.plan == .Unknown && expired.signed_out
     let unplayable = offer_in("{\"playabilityStatus\":{\"status\":\"UNPLAYABLE\"}}")
-    assert unplayable.plan == .Unknown && !unplayable.signed_out
+    assert unplayable.plan == .Unknown && !unplayable.signed_out && unplayable.playability == "UNPLAYABLE"
+    let gated = offer_in("{\"playabilityStatus\":{\"status\":\"AGE_CHECK_REQUIRED\"}}")
+    assert gated.plan == .Unknown && gated.playability == "AGE_CHECK_REQUIRED"
 }
 
 test "an opened address carries the signature and the new pace" {
@@ -182,6 +185,30 @@ test "a signed out offer mid-session flags expiry and records the fallback reaso
             assert desk.expired && desk.fallback_why == "signed_out" && info.bitrate == 134_000
             desk.seat(Account {})
             assert !desk.expired && desk.fallback_why.is_empty()
+        }
+    }
+}
+
+test "a signed in track without a 256k premium format plays its signed in standard stream" {
+    provide { std.sys.Host, JscUnlock, SixLine.Canned("") } {
+        let plain = "{\"itag\":251,\"url\":\"https://media.example.invalid/play?clen=5000\",\"mimeType\":\"audio/webm; codecs=opus\",\"bitrate\":134000}"
+        provide { http.Client.Stub(.empty()) } {
+            http.ClientStubCtrl.on_post("/youtubei/v1/player", 200, answer_of(1, plain))
+            http.ClientStubCtrl.on_get("/play", 206, "ab")
+            let desk = Desk { plan: .Premium, account: Account.from_cookie("SAPISID=k") }
+            let info = desk.resolve("age_gated_mv")?
+            assert info.bitrate == 134_000 && desk.fallback_why == "signed_in_standard" && desk.plan == .Premium
+            for sent in http.ClientStubCtrl.requests() { assert !sent.url.contains("visitor_id") }
+        }
+    }
+}
+
+test "an age gated signed in player response records a friendly age_restricted fallback reason" {
+    provide { std.sys.Host, JscUnlock, SixLine.Canned("") } {
+        provide { http.Client.Stub(.empty()) } {
+            http.ClientStubCtrl.on_post("/youtubei/v1/player", 200, "{\"playabilityStatus\":{\"status\":\"AGE_CHECK_REQUIRED\"}}")
+            let desk = Desk { plan: .Premium, account: Account.from_cookie("SAPISID=k") }
+            assert desk.resolve_own("v1") is .None && desk.fallback_why == "age_restricted"
         }
     }
 }
