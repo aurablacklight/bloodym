@@ -280,7 +280,9 @@ priv fn fetch_songs(account: Account, body: str) -> SongPage needs { http.Client
 }
 
 pub fn fetch_more_songs(account: Account, next: str) -> SongPage needs { http.Client, std.sys.Clock } fails { Error } {
-    fetch_songs(account, std.json.encode(MoreBody { continuation: next.clone() }))?
+    let raw = browse(account, std.json.encode(MoreBody { continuation: next.clone() }))?
+    let .Some(page) = parse_more_songs(raw.view_of()) else { fail change_in(PLAYLIST_PART) }
+    page
 }
 
 priv fn fetch_page_of(account: Account, id: str) -> Vec<u8> needs { http.Client, std.sys.Clock } fails { Error } {
