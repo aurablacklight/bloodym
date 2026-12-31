@@ -115,14 +115,22 @@ priv fn log_stream_msg(msg: core.Msg) needs { audio.Native } {
         .StreamFailed { track_idx, reason } => audio.log_line("stream", "failed idx=$track_idx reason=$reason")
         .PrefetchFailed(video_id) => audio.log_line("stream", "prefetch_failed id=$video_id")
         .PlanFound(plan) => audio.log_line("auth", "plan=$plan")
+        .SessionExpired => audio.log_line("auth", "stream_session_expired")
         _ => {}
     }
+}
+
+priv fn log_own_fallback(mut desk: innertube.Desk) needs { audio.Native } {
+    if desk.fallback_why.is_empty() { return }
+    audio.log_line("stream", "own_fallback why=${desk.fallback_why}")
+    desk.fallback_why = ""
 }
 
 pub fn stream_worker(lock: innertube.Lock, lane: innertube.StreamQueue, greet: bool, inbox: std.sync.Channel<core.Msg>) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks, innertube.JscUnlock, innertube.SixLine, audio.Native, Front } {
     let desk = innertube.Desk { lock: lock.clone() }
     if greet { lane.greet(mut desk) }
     while lane.next(mut desk) is .Some(news) {
+        log_own_fallback(mut desk)
         for msg in news {
             log_stream_msg(msg)
             tell(inbox, msg.clone())
@@ -253,11 +261,25 @@ fn Shelfman.seat(mut k: Shelfman, account: innertube.Account) -> Vec<core.Msg> n
     k.home.open("")
 }
 
+fn Shelfman.sync_refreshed(mut k: Shelfman) {
+    if k.refreshed.is_empty() { return }
+    let acc = innertube.Account.from_cookie(k.refreshed)
+    acc.page_id = k.home.account.page_id.clone()
+    if acc.signed_in() { k.home.account = acc }
+}
+
+priv fn Shelfman.keep_alive(mut k: Shelfman) -> Vec<core.Msg> needs { http.Client, std.sys.Clock, audio.Native } {
+    let news = run_profile(k.home.account, mut k.refreshed)
+    k.sync_refreshed()
+    news
+}
+
 priv fn Shelfman.take(mut k: Shelfman, call: Call, lyric_ids: std.sync.Shared<std.sync.Mutex<Map<str, str>>>, lyric_meta: std.sync.Shared<std.sync.Mutex<Map<str, core.Track>>>) -> Vec<core.Msg> needs { http.Client, std.sys.Clock, std.sys.Fs, audio.Native } {
     match call {
         .Core(.LoadHome { mood }) => k.home.open(mood)
         .Core(.FetchNext { video_id }) => run_next(video_id, lyric_ids, lyric_meta)
         .Session(account) => k.seat(account)
+        .KeepAlive => k.keep_alive()
         _ => []
     }
 }
@@ -265,7 +287,7 @@ priv fn Shelfman.take(mut k: Shelfman, call: Call, lyric_ids: std.sync.Shared<st
 fn Shelfman.turn_page(mut k: Shelfman) -> Vec<core.Msg> needs { http.Client, std.sys.Clock, audio.Native } {
     if k.owes_profile {
         k.owes_profile = false
-        return run_profile(k.home.account, mut k.refreshed)
+        return k.keep_alive()
     }
     if k.owes_library {
         k.owes_library = false
@@ -283,12 +305,13 @@ priv fn account_of(call: Call) -> Option<core.Msg> {
     .Some(.AccountChanged(if account.signed_in() { .In } else { .Out }))
 }
 
-priv fn step_library(mut man: Shelfman, call: Call, l: Lanes) needs { http.Client, std.sys.Clock, std.sys.Fs, audio.Native, Front } {
+fn step_library(mut man: Shelfman, call: Call, l: Lanes) needs { http.Client, std.sys.Clock, std.sys.Fs, audio.Native, Front } {
     if account_of(call) is .Some(news) { tell(l.inbox, news.clone()) }
     tell_all(man.take(call, l.lyric_ids, l.lyric_meta), l.inbox)
+    flush_refreshed(mut man, l)
 }
 
-priv fn flush_refreshed(mut man: Shelfman, l: Lanes) {
+fn flush_refreshed(mut man: Shelfman, l: Lanes) {
     if man.refreshed.is_empty() { return }
     let _ = l.refreshed.try_send(std.mem.replace(mut man.refreshed, ""))
 }

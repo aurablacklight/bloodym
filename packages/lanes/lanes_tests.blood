@@ -177,3 +177,48 @@ test "an expired cookie on account_menu emits SessionExpired instead of staying 
         assert news == [core.Msg.SessionExpired] && refreshed.is_empty()
     }
 }
+
+priv fn infinite_mix_cont() -> Vec<u8> {
+    let row = "{\"musicResponsiveListItemRenderer\":{\"playlistItemData\":{\"videoId\":\"m2\"},\"flexColumns\":[{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"Mix Track\"}]}}},{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"Artist\"}]}}}]}}"
+    std.bytes.of_str("{\"responseContext\":{},\"continuationContents\":{\"musicPlaylistShelfContinuation\":{\"contents\":[$row],\"continuations\":[{\"nextContinuationData\":{\"continuation\":\"next-tok\"}}]}}}")
+}
+
+test "keepalive on library_worker detects expired session and flushes refreshed cookies" {
+    provide { std.sys.Host, audio.Native, Unseen, http.Client.Stub(.empty()) } {
+        let logged_out = "{\"responseContext\":{\"serviceTrackingParams\":[{\"service\":\"GFEEDBACK\",\"params\":[{\"key\":\"logged_in\",\"value\":\"0\"}]}]}}"
+        http.ClientStubCtrl.on_post("/youtubei/v1/account/account_menu", 200, logged_out)
+        let man = Shelfman { home: HomeDesk { account: innertube.Account.from_cookie("SAPISID=stale") } }
+        let l = Lanes.open()
+        defer l.release()
+        step_library(mut man, .KeepAlive, l)
+        let got: Vec<core.Msg> = []
+        let _ = l.inbox.drain(mut got)
+        assert got == [core.Msg.SessionExpired]
+        man.refreshed = "SAPISID=fresh; SID=2"
+        man.sync_refreshed()
+        flush_refreshed(mut man, l)
+        assert man.home.account.cookie == "SAPISID=fresh; SID=2"
+        let cookies: Vec<str> = []
+        let _ = l.refreshed.drain(mut cookies)
+        assert cookies == ["SAPISID=fresh; SID=2"]
+    }
+}
+
+test "infinite RD auto-mixes cap background pagination cleanly while regular playlists continue" {
+    provide { std.sys.Host, audio.Native, http.Client.Stub(.empty()) } {
+        let first = std.sys.Fs.read("fixtures/likes.json")?
+        let desk = MixDesk {}
+        http.ClientStubCtrl.set_default_reply(.Some(.Ok { status: 200, body: first.clone() }))
+        assert desk.open("RDTMAK5uy_test").len() == 1 && !desk.resting()
+        http.ClientStubCtrl.set_default_reply(.Some(.Ok { status: 200, body: infinite_mix_cont() }))
+        assert desk.turn_page().len() == 1 && !desk.resting()
+        let last = desk.turn_page()
+        assert last.len() == 1 && last[0] is .MixMore { .. } && desk.resting()
+        assert desk.open("RDTMAK5uy_test").len() == 1 && desk.resting()
+        http.ClientStubCtrl.set_default_reply(.Some(.Ok { status: 200, body: first }))
+        assert desk.open("PL1").len() == 1 && !desk.resting()
+        http.ClientStubCtrl.set_default_reply(.Some(.Ok { status: 200, body: infinite_mix_cont() }))
+        for _ in 0u64..3 { assert desk.turn_page().len() == 1 }
+        assert !desk.resting()
+    }
+}

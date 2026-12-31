@@ -5,6 +5,7 @@ pub enum Call {
     Core(core.Ask),
     Mix { id: str },
     Session(innertube.Account),
+    KeepAlive,
 }
 
 pub struct Lanes {
