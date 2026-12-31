@@ -1,0 +1,50 @@
+name: Require Linked Issue
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+jobs:
+  issue-link:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify PR links a GitHub issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          owner="${REPO%%/*}"
+          name="${REPO##*/}"
+
+          linked="$(gh api graphql \
+            -f query='query($owner:String!,$name:String!,$num:Int!){repository(owner:$owner,name:$name){pullRequest(number:$num){closingIssuesReferences(first:10){nodes{number repository{nameWithOwner}}}}}}' \
+            -f owner="$owner" -f name="$name" -F num="$PR_NUMBER" \
+            --jq '.data.repository.pullRequest.closingIssuesReferences.nodes[] | "\(.repository.nameWithOwner)#\(.number)"' || true)"
+
+          if [ -n "$linked" ]; then
+            echo "Verified linked issue(s):"
+            printf '%s\n' "$linked"
+            exit 0
+          fi
+
+          body="$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq '"\(.title)\n\(.body // "")"')"
+          nums="$(printf '%s\n' "$body" | grep -oiE '(close[sd]?|fix(e[sd])?|resolve[sd]?)[[:space:]]+#[0-9]+' | grep -oE '[0-9]+' | sort -u || true)"
+          for n in $nums; do
+            is_pr="$(gh api "repos/$REPO/issues/$n" --jq 'has("pull_request")' 2>/dev/null || echo invalid)"
+            if [ "$is_pr" = "false" ]; then
+              echo "Verified referenced issue: $REPO#$n"
+              exit 0
+            fi
+          done
+
+          echo "::error::PR #$PR_NUMBER must link a GitHub issue (add e.g. 'Closes #<issue-number>' to the PR description or link an issue in the sidebar)."
+          exit 1
