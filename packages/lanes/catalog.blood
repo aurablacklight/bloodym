@@ -14,7 +14,7 @@ priv fn fault_words(faults: Vec<innertube.Error>) -> str {
     if faults.is_empty() { "" } else { faults[0].explain("Some artists, albums or playlists would not load") }
 }
 
-priv fn run_catalog(query: str) -> core.Msg needs { http.Client, std.tasks.Tasks } {
+priv fn run_catalog(query: str) -> core.Msg needs { http.Client, std.tasks.Tasks, audio.Native } {
     let faults: Vec<innertube.Error> = []
     let shelves: Vec<core.Feed> = []
     scope {
@@ -26,10 +26,11 @@ priv fn run_catalog(query: str) -> core.Msg needs { http.Client, std.tasks.Tasks
         let c = told(playlists.join_ok(), mut faults)
         shelves = innertube.catalog_feeds(a, b, c)
     }
+    if !faults.is_empty() { audio.log_line("search", "catalog err=${faults[0]}") }
     .SearchFound { query: query.clone(), shelves, fault: fault_words(faults) }
 }
 
-pub fn catalog_worker(queries: std.sync.Channel<str>, inbox: std.sync.Channel<core.Msg>) needs { http.Client, std.tasks.Tasks, Front } {
+pub fn catalog_worker(queries: std.sync.Channel<str>, inbox: std.sync.Channel<core.Msg>) needs { http.Client, std.tasks.Tasks, audio.Native, Front } {
     while (try queries.recv()).ok() is .Some(first) {
         let waiting: Vec<str> = [move first]
         let _ = queries.drain(mut waiting)

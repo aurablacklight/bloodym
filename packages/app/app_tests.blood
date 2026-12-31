@@ -114,7 +114,7 @@ test "the live check tells a refusal of this network from a change at YouTube" {
 }
 
 test "the terminal app names what it could not read and still ends its searches and lyrics" {
-    provide { std.sys.Host, std.os.Libc, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, http.Client.Stub(.empty()) } {
+    provide { std.sys.Host, std.os.Libc, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, audio.Native, http.Client.Stub(.empty()) } {
         http.ClientStubCtrl.set_default_reply(.Some(.Ok { status: 200, body: std.bytes.of_str("{\"contents\":{\"renamedRenderer\":{}}}") }))
         let wake = terminal.WakeChannel.open()
         defer terminal.WakeChannel.close(move wake)

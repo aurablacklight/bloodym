@@ -19,19 +19,23 @@ priv fn HomeDesk.fetch(d: HomeDesk) -> innertube.HomePage needs { http.Client, s
     innertube.fetch_home(d.account, d.mood)?
 }
 
-pub fn HomeDesk.open(mut d: HomeDesk, mood: str) -> Vec<core.Msg> needs { http.Client, std.sys.Clock, std.sys.Fs } {
+pub fn HomeDesk.open(mut d: HomeDesk, mood: str) -> Vec<core.Msg> needs { http.Client, std.sys.Clock, std.sys.Fs, audio.Native } {
     d.mood = mood.clone()
     d.next = ""
     match try d.fetch() {
         .Ok(page) => {
             d.next = page.next.clone()
+            audio.log_line("home", "open mood=$mood ok shelves=${page.shelves.len()} moods=${page.moods.len()} next=${!page.next.is_empty()}")
             [.HomeLoaded { mood: mood.clone(), moods: page.moods.clone(), shelves: page.shelves.clone() }]
         }
-        .Err(e) => [.NetworkError { detail: e.explain("Home feed unavailable") }]
+        .Err(e) => {
+            audio.log_line("home", "open mood=$mood err=$e")
+            [.NetworkError { detail: e.explain("Home feed unavailable") }]
+        }
     }
 }
 
-pub fn HomeDesk.turn_page(mut d: HomeDesk) -> Vec<core.Msg> needs { http.Client, std.sys.Clock } {
+pub fn HomeDesk.turn_page(mut d: HomeDesk) -> Vec<core.Msg> needs { http.Client, std.sys.Clock, audio.Native } {
     let found = try innertube.fetch_more_home(d.account, d.next)
     d.next = ""
     match move found {
@@ -39,6 +43,9 @@ pub fn HomeDesk.turn_page(mut d: HomeDesk) -> Vec<core.Msg> needs { http.Client,
             d.next = page.next.clone()
             if page.shelves.is_empty() { [] } else { [.HomeMore { mood: d.mood.clone(), shelves: page.shelves.clone() }] }
         }
-        .Err(e) => e.warning()
+        .Err(e) => {
+            audio.log_line("home", "page mood=${d.mood} err=$e")
+            e.warning()
+        }
     }
 }

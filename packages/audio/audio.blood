@@ -23,6 +23,9 @@ pub shareable extern service Native {
     fn wait_done(h: Handle) -> i32 = "bym_wait_done"
     fn last_error(h: Handle, @ptr mut buf: [u8], cap: i32) -> i32 = "bym_last_error"
     fn rss_kb() -> u64 = "bym_rss_kb"
+    fn log_open(path: std.ffi.CStr) = "bym_log_open"
+    fn log_write(tag: std.ffi.CStr, msg: std.ffi.CStr) = "bym_log_write"
+    fn log_close() = "bym_log_close"
 }
 
 @derive(Copy, Eq, Show)
@@ -179,4 +182,31 @@ pub fn Player.last_error(p: Player) -> str needs { Native } {
         return ""
     }
     std.text.from_utf8_lossy(buf[0..n.to_u64()])
+}
+
+pub fn log_open(path: str) needs { Native } {
+    if path.is_empty() { return }
+    provide { std.mem.Arena } {
+        if (try std.ffi.CStr.from_str(path)).ok() is .Some(cp) { Native.log_open(cp) }
+    }
+}
+
+pub fn log_line(tag: str, msg: str) needs { Native } {
+    provide { std.mem.Arena } {
+        let .Some(ct) = (try std.ffi.CStr.from_str(tag)).ok() else { return }
+        let .Some(cm) = (try std.ffi.CStr.from_str(msg)).ok() else { return }
+        Native.log_write(ct, cm)
+    }
+}
+
+pub fn log_close() needs { Native } {
+    Native.log_close()
+}
+
+pub fn safe_url_host(url: str) -> str {
+    let .Some(at) = (try url.find("://")).ok() else { return if url.is_empty() { "" } else { "local" } }
+    let scheme = url[0..at].clone()
+    let rest = url[at + 3..url.len()].clone()
+    let host = rest.split("/")[0].split("?")[0].split("#")[0].clone()
+    "$scheme://$host"
 }

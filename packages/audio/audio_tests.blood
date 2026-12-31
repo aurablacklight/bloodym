@@ -82,3 +82,20 @@ test "unsafe ffmpeg protocols and non-allowlisted remote hosts are rejected" {
         assert p.wait_done() == .Failed && p.snapshot().failure == .Decode
     }
 }
+
+test "diagnostic log strips control characters and redacts stream query parameters" {
+    assert safe_url_host("https://rr1.googlevideo.com/videoplayback?sig=secret&n=abc") == "https://rr1.googlevideo.com"
+    assert safe_url_host("fixtures/tone.wav") == "local"
+    assert safe_url_host("") == ""
+    provide { std.sys.Host, Native } {
+        let path = "out/diag_test.log"
+        let _ = (try std.sys.Fs.remove(path)).ok()
+        log_open(path)
+        log_line("mix", "open id=PL1\nforged line")
+        log_close()
+        let text = (try std.sys.Fs.read_text(path)).ok() ?? ""
+        let _ = (try std.sys.Fs.remove(path)).ok()
+        assert text.contains("[mix] open id=PL1 forged line")
+        assert !text.contains("\nforged")
+    }
+}

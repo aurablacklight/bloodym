@@ -81,12 +81,15 @@ priv fn windows_door(helper: str, errand: Errand) -> Option<str> needs { std.sys
     }
 }
 
-pub fn account_worker(helper: str, l: Lines) needs { std.sys.Process, std.os.Libc, Glass, Cred } {
+pub fn account_worker(helper: str, l: Lines) needs { std.sys.Process, std.os.Libc, audio.Native, Glass, Cred } {
     while (try l.doors.recv()).ok() is .Some(errand) {
         let found = if std.os.target() == .Windows { windows_door(helper, errand) } else { ask_helper(helper, door_verb(errand)) }
         if found is .Some(cookie) {
-            l.admit(account_behind(errand, cookie))
+            let acc = account_behind(errand, cookie)
+            audio.log_line("auth", "door=${door_verb(errand)} ok=true signed_in=${acc.signed_in()}")
+            l.admit(acc)
         } else {
+            audio.log_line("auth", "door=${door_verb(errand)} ok=false")
             if errand is .Restore { .. } { l.admit(innertube.Account {}) } else { tell(l.lanes.inbox, l.wake, .AccountChanged(if errand is .SignOut { .In } else { .Out })) }
         }
     }
