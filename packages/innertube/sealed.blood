@@ -11,7 +11,9 @@ pub struct Sealed {
 pub struct Offer {
     pub plan: core.Plan = .Unknown
     pub best: Option<Sealed> = .None
+    pub standard: Option<Sealed> = .None
     pub signed_out: bool = false
+    pub playability: str = ""
 }
 
 priv fn is_premium_format(f: std.json.Cursor) -> bool {
@@ -52,8 +54,7 @@ priv fn sealed_from_cipher(f: std.json.Cursor, move info: core.StreamInfo) -> Op
     .Some(Sealed { url, signature, field: value_of(cipher, "sp"), pace: value_of(query, "n"), info })
 }
 
-priv fn sealed_format(f: std.json.Cursor, expires_s: u64, fallback_loud: Option<i32>) -> Option<Sealed> {
-    if !is_premium_format(f) { return .None }
+priv fn audio_format(f: std.json.Cursor, expires_s: u64, fallback_loud: Option<i32>) -> Option<Sealed> {
     let mime = read_str(f, "mimeType")
     if !mime.starts_with("audio/") { return .None }
     let duration_ms = (try std.num.parse_u64(read_str(f, "approxDurationMs"))).ok() ?? 0
@@ -70,18 +71,32 @@ priv fn sealed_format(f: std.json.Cursor, expires_s: u64, fallback_loud: Option<
     sealed_from_cipher(f, move info)
 }
 
+priv fn keep_sealed(mut slot: Option<Sealed>, mut top: u64, score: u64, move sealed: Sealed) -> bool {
+    if score <= top { return false }
+    top = score
+    slot = .Some(move sealed)
+    true
+}
+
+priv fn consider_offer(f: std.json.Cursor, expires_s: u64, fallback_loud: Option<i32>, mut offer: Offer, mut top_best: u64, mut top_std: u64) {
+    let .Some(sealed) = audio_format(f, expires_s, fallback_loud) else { return }
+    let score = score_format_with(sealed.info.mime, sealed.info.bitrate, is_original_audio(f))
+    if is_premium_format(f) {
+        if keep_sealed(mut offer.best, mut top_best, score, move sealed) { offer.plan = .Premium }
+    } else {
+        let _ = keep_sealed(mut offer.standard, mut top_std, score, move sealed)
+    }
+}
+
 pub fn parse_offer(raw: [u8]) -> Offer {
     if is_signed_out(std.json.Cursor.new(raw)) { return Offer { signed_out: true } }
-    let .Some((cur, expires_s)) = player_formats(raw) else { return Offer {} }
+    let .Some((cur, expires_s)) = player_formats(raw) else { return Offer { playability: parse_playability(raw) } }
     let fallback_loud = player_loudness_x100(std.json.Cursor.new(raw))
-    let offer = Offer { plan: .Free }
-    let top: u64 = 0
+    let offer = Offer { plan: .Free, playability: "OK" }
+    let top_best: u64 = 0
+    let top_std: u64 = 0
     while ((try cur.next_elem()).ok() ?? .None) is .Some(f) {
-        let .Some(sealed) = sealed_format(f, expires_s, fallback_loud) else { continue }
-        let score = score_format_with(sealed.info.mime, sealed.info.bitrate, is_original_audio(f))
-        if score <= top { continue }
-        top = score
-        offer = Offer { plan: .Premium, best: .Some(move sealed) }
+        consider_offer(f, expires_s, fallback_loud, mut offer, mut top_best, mut top_std)
     }
     offer
 }

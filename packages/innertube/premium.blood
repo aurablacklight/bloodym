@@ -84,7 +84,16 @@ priv fn Desk.note_fallback(mut d: Desk, why: str) -> Option<core.StreamInfo> {
     .None
 }
 
-priv fn missing_offer_why(plan: core.Plan) -> str { if plan == .Free { "free_plan" } else { "no_offer" } }
+priv fn is_age_gate(status: str) -> bool {
+    status == "AGE_CHECK_REQUIRED" || status == "AGE_VERIFICATION_REQUIRED" || status == "CONTENT_CHECK_REQUIRED"
+}
+
+priv fn missing_offer_why(offer: Offer) -> str {
+    if offer.plan == .Free { return "no_audio_format" }
+    if is_age_gate(offer.playability) { return "age_restricted" }
+    if offer.playability == "UNPLAYABLE" { return "unplayable" }
+    "no_offer"
+}
 
 priv fn lock_stamp(lock: Lock, ready: bool) -> u64 { if ready { lock.stamp } else { 0 } }
 
@@ -93,21 +102,29 @@ priv fn Desk.try_unseal(mut d: Desk, sealed: Sealed) -> Option<core.StreamInfo> 
     d.note_fallback("unseal_failed")
 }
 
+priv fn Desk.try_standard(mut d: Desk, offer: Offer, has_lock: bool) -> Option<core.StreamInfo> needs { http.Client, std.sys.Fs, std.sys.Process, JscUnlock } {
+    let .Some(sealed) = offer.standard else { return d.note_fallback(missing_offer_why(offer)) }
+    if !has_lock && !sealed.signature.is_empty() { return d.note_fallback("no_solver") }
+    let .Some(info) = d.try_unseal(sealed) else { return .None }
+    d.fallback_why = "signed_in_standard"
+    .Some(info)
+}
+
 priv fn Desk.open_offer(mut d: Desk, offer: Offer, has_lock: bool) -> Option<core.StreamInfo> needs { http.Client, std.sys.Fs, std.sys.Process, JscUnlock } {
     if offer.signed_out {
         d.expired = true
         return d.note_fallback("signed_out")
     }
-    let .Some(sealed) = offer.best else { return d.note_fallback(missing_offer_why(offer.plan)) }
+    let .Some(sealed) = offer.best else { return d.try_standard(offer, has_lock) }
     if !has_lock && !sealed.signature.is_empty() { return d.note_fallback("no_solver") }
     d.plan = .Premium
     d.try_unseal(sealed)
 }
 
-priv fn Desk.resolve_own(mut d: Desk, video_id: str) -> Option<core.StreamInfo> needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, JscUnlock } {
+fn Desk.resolve_own(mut d: Desk, video_id: str) -> Option<core.StreamInfo> needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, JscUnlock } {
     d.fallback_why = ""
     if !d.account.signed_in() { return .None }
-    if d.plan == .Free { return d.note_fallback("free_plan") }
+    if d.plan == .Free { return d.note_fallback("free_account") }
     let has_lock = d.lock.ready()
     if !has_lock && d.plan != .Premium { return d.note_fallback("no_solver") }
     let offer = d.offer(video_id, lock_stamp(d.lock, has_lock))

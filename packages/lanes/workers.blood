@@ -120,10 +120,29 @@ priv fn log_stream_msg(msg: core.Msg) needs { audio.Native } {
     }
 }
 
+priv const FALLBACK_NOTES: [(str, str); 7] = [
+    ("signed_out", "Google session expired; falling back to guest playback and clearing session"),
+    ("free_account", "account is on the Free plan; using guest playback"),
+    ("no_audio_format", "track had no usable signed-in audio stream; falling back to guest playback"),
+    ("no_solver", "signature unlocker is not ready yet; falling back to guest playback"),
+    ("unseal_failed", "signed-in stream unlock or check failed; falling back to guest playback"),
+    ("age_restricted", "track requires an age or content check on YouTube; falling back to guest playback"),
+    ("unplayable", "signed-in player marked this track unplayable; falling back to guest playback"),
+]
+
+fn fallback_note(code: str) -> str {
+    for (k, note) in FALLBACK_NOTES { if k == code { return note.clone() } }
+    "signed-in player returned no playable stream; falling back to guest playback"
+}
+
 priv fn log_own_fallback(mut desk: innertube.Desk) needs { audio.Native } {
     if desk.fallback_why.is_empty() { return }
-    audio.log_line("stream", "own_fallback why=${desk.fallback_why}")
-    desk.fallback_why = ""
+    let why = std.mem.replace(mut desk.fallback_why, "")
+    if why == "signed_in_standard" {
+        audio.log_line("stream", "signed_in_standard note=\"track has no 256k Premium format; playing signed-in standard audio\"")
+        return
+    }
+    audio.log_line("stream", "own_fallback why=$why note=\"${fallback_note(why)}\"")
 }
 
 pub fn stream_worker(lock: innertube.Lock, lane: innertube.StreamQueue, greet: bool, inbox: std.sync.Channel<core.Msg>) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks, innertube.JscUnlock, innertube.SixLine, audio.Native, Front } {
